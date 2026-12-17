@@ -64,8 +64,15 @@ def threads_answer(*threads):
 
 
 def policy(kind, status, settings=None):
-    return {"status": status, "configuration": {
-        "isEnabled": True, "isDeleted": False, "type": {"displayName": kind}, "settings": settings or {}}}
+    return {
+        "status": status,
+        "configuration": {
+            "isEnabled": True,
+            "isDeleted": False,
+            "type": {"displayName": kind},
+            "settings": settings or {},
+        },
+    }
 
 
 def option(cmd, name):
@@ -110,9 +117,15 @@ def az(monkeypatch):
 @pytest.fixture
 def repo():
     return Repo(
-        repo="Shop/storefront", path=Path("/work/storefront"), profile="work", host="ado",
-        name="Shop/storefront", org_url=ORG_URL, project="Shop",
-        azure_config_dir=CONFIG_DIR, azure_extension_dir=EXTENSION_DIR,
+        repo="Shop/storefront",
+        path=Path("/work/storefront"),
+        profile="work",
+        host="ado",
+        name="Shop/storefront",
+        org_url=ORG_URL,
+        project="Shop",
+        azure_config_dir=CONFIG_DIR,
+        azure_extension_dir=EXTENSION_DIR,
     )
 
 
@@ -131,7 +144,12 @@ def test_list_mine_lists_my_active_prs_with_the_repo_azure_dirs(az, repo):
     assert len(prs) == 1
     pr = prs[0]
     assert (pr.url, pr.number, pr.sha, pr.branch, pr.title) == (
-        pr_url(101), 101, sha_of(101), "feat/ado-101", "Rename widget")
+        pr_url(101),
+        101,
+        sha_of(101),
+        "feat/ado-101",
+        "Rename widget",
+    )
     assert (pr.decision, pr.rollup, pr.mergeable, pr.squash) == ("CHANGES_REQUESTED", "SUCCESS", "MERGEABLE", True)
     assert pr.threads == ["1"]
     assert pr.items is not None
@@ -182,6 +200,7 @@ def without(*path):
         for key in path[:-1]:
             target = target[key]
         del target[path[-1]]
+
     return change
 
 

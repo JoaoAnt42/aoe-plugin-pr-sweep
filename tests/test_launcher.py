@@ -190,12 +190,34 @@ def test_deliver_without_a_session_writes_the_kickoff_and_adds_one_confirmed_in_
     assert kickoff.read_text() == "fix the thread\n"
     prompt = f"Read {kickoff} and execute it. Follow its instructions exactly. Start now."
     assert world.commands("aoe", "add") == [
-        ["aoe", "add", str(where), "-p", PROFILE, "--tool", "claude", "--title", "pr-widgets-9",
-         "--trust-hooks", "--launch", "--prompt", prompt],
+        [
+            "aoe",
+            "add",
+            str(where),
+            "-p",
+            PROFILE,
+            "--tool",
+            "claude",
+            "--title",
+            "pr-widgets-9",
+            "--trust-hooks",
+            "--launch",
+            "--prompt",
+            prompt,
+        ],
     ]
     assert world.commands("aoe", "send") == []
     assert world.commands("aoe", "session", "capture")[0] == [
-        "aoe", "session", "capture", "-p", PROFILE, "new-pr-widgets-9", "--strip-ansi", "-n", "200"]
+        "aoe",
+        "session",
+        "capture",
+        "-p",
+        PROFILE,
+        "new-pr-widgets-9",
+        "--strip-ansi",
+        "-n",
+        "200",
+    ]
     assert world.captures == 3
     assert ctx.created == 1
 

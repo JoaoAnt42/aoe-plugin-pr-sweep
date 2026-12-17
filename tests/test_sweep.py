@@ -7,11 +7,57 @@ from unittest import mock
 
 import pytest
 from harness import (
-    ACCOUNT, AFTER, BEFORE, GH, HEAD_DATE, LEDGER_NAME, LEDGER_ORG_URL, SHOP_ORG, LEDGER_REPO, OLD_HEAD,
-    READY_KEY, REV_A, REV_B, SHOP_NAME, SHOP_ORG_URL, SHOP_PROJECT, SHOP_REPO, WIDGETS, ME, ME_LEDGER, ME_SHOP,
-    BUILD_BOT, Bot, Harness, ado_pr, ado_ready, ado_review, ado_sha, asks, comment, comment_on, done, head_of,
-    ids_of, inbox_session, ledger_url, option, person, policy, pr_node, pr_url, ready_pr, review_node, reviewer,
-    search_answer, session, shop_url, thread, threads_answer, urls_in, wt,
+    ACCOUNT,
+    AFTER,
+    BEFORE,
+    GH,
+    HEAD_DATE,
+    LEDGER_NAME,
+    LEDGER_ORG_URL,
+    SHOP_ORG,
+    LEDGER_REPO,
+    OLD_HEAD,
+    READY_KEY,
+    REV_A,
+    REV_B,
+    SHOP_NAME,
+    SHOP_ORG_URL,
+    SHOP_PROJECT,
+    SHOP_REPO,
+    WIDGETS,
+    ME,
+    ME_LEDGER,
+    ME_SHOP,
+    BUILD_BOT,
+    Bot,
+    Harness,
+    ado_pr,
+    ado_ready,
+    ado_review,
+    ado_sha,
+    asks,
+    comment,
+    comment_on,
+    done,
+    head_of,
+    ids_of,
+    inbox_session,
+    ledger_url,
+    option,
+    person,
+    policy,
+    pr_node,
+    pr_url,
+    ready_pr,
+    review_node,
+    reviewer,
+    search_answer,
+    session,
+    shop_url,
+    thread,
+    threads_answer,
+    urls_in,
+    wt,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,7 +86,7 @@ def section(text, profile, profiles):
     heads = {name: next(i for i, line in enumerate(lines) if name in line and "://" not in line) for name in profiles}
     start = heads[profile]
     later = [index for index in heads.values() if index > start]
-    return "\n".join(lines[start:min(later) if later else len(lines)])
+    return "\n".join(lines[start : min(later) if later else len(lines)])
 
 
 def test_settings_with_no_repos_run_clean_and_launch_nothing(h):
@@ -51,43 +97,74 @@ def test_settings_with_no_repos_run_clean_and_launch_nothing(h):
 
 
 def test_feedback_items_per_rule(h):
-    h.add_repo(prs=[
-        pr_node(1, threads=[("t1", False), ("t2", True)]),
-        pr_node(2, decision="CHANGES_REQUESTED",
-                reviews=[("r-cr", "rev-a", "CHANGES_REQUESTED", "needs work", BEFORE)]),
-        pr_node(3, comments=[("c-after", "rev-a", "please fix", AFTER),
-                             ("c-before", "rev-a", "old note", BEFORE),
-                             ("c-own", ACCOUNT, "my reply", AFTER),
-                             ("c-bot", "ci-bot", "bot says", AFTER),
-                             ("c-bot-checks", "scan-checks", "scan says", AFTER),
-                             ("c-bot-login", "renovate[bot]", "update says", AFTER),
-                             ("c-link", Bot("linkbot"), "linkback", AFTER)]),
-        pr_node(4, decision="APPROVED",
-                reviews=[("rv-ok", "rev-a", "APPROVED", "lgtm", AFTER),
-                         ("rv-note", "rev-a", "COMMENTED", "one nit", AFTER),
-                         ("rv-empty", "rev-a", "COMMENTED", "", AFTER),
-                         ("rv-bot", "ci-bot", "COMMENTED", "bot review", AFTER)]),
-        pr_node(5, rollup="FAILURE"),
-        pr_node(6, rollup="ERROR"),
-        pr_node(7, rollup=None),
-        pr_node(8, rollup="SUCCESS"),
-        pr_node(9, decision="CHANGES_REQUESTED"),
-        pr_node(10, decision="CHANGES_REQUESTED",
-                reviews=[("r-old", "rev-a", "CHANGES_REQUESTED", "first ask", BEFORE),
-                         ("r-new", "rev-b", "CHANGES_REQUESTED", "second ask", BEFORE)]),
-        pr_node(11, comments=[("c-other-bot", Bot("other-bot"), "unlisted bot", AFTER)]),
-        pr_node(12, comments=[("c-ghost", None, "anonymous", AFTER)]),
-        pr_node(13, decision="APPROVED",
-                reviews=[("r-stale", "rev-a", "CHANGES_REQUESTED", "old ask", BEFORE)]),
-        pr_node(14, comments=[("c-at-head", "rev-a", "same second as the push", HEAD_DATE)]),
-        pr_node(15, comments=[("c-wide", "rev-a", "w" * 100, AFTER)]),
-    ])
+    h.add_repo(
+        prs=[
+            pr_node(1, threads=[("t1", False), ("t2", True)]),
+            pr_node(
+                2, decision="CHANGES_REQUESTED", reviews=[("r-cr", "rev-a", "CHANGES_REQUESTED", "needs work", BEFORE)]
+            ),
+            pr_node(
+                3,
+                comments=[
+                    ("c-after", "rev-a", "please fix", AFTER),
+                    ("c-before", "rev-a", "old note", BEFORE),
+                    ("c-own", ACCOUNT, "my reply", AFTER),
+                    ("c-bot", "ci-bot", "bot says", AFTER),
+                    ("c-bot-checks", "scan-checks", "scan says", AFTER),
+                    ("c-bot-login", "renovate[bot]", "update says", AFTER),
+                    ("c-link", Bot("linkbot"), "linkback", AFTER),
+                ],
+            ),
+            pr_node(
+                4,
+                decision="APPROVED",
+                reviews=[
+                    ("rv-ok", "rev-a", "APPROVED", "lgtm", AFTER),
+                    ("rv-note", "rev-a", "COMMENTED", "one nit", AFTER),
+                    ("rv-empty", "rev-a", "COMMENTED", "", AFTER),
+                    ("rv-bot", "ci-bot", "COMMENTED", "bot review", AFTER),
+                ],
+            ),
+            pr_node(5, rollup="FAILURE"),
+            pr_node(6, rollup="ERROR"),
+            pr_node(7, rollup=None),
+            pr_node(8, rollup="SUCCESS"),
+            pr_node(9, decision="CHANGES_REQUESTED"),
+            pr_node(
+                10,
+                decision="CHANGES_REQUESTED",
+                reviews=[
+                    ("r-old", "rev-a", "CHANGES_REQUESTED", "first ask", BEFORE),
+                    ("r-new", "rev-b", "CHANGES_REQUESTED", "second ask", BEFORE),
+                ],
+            ),
+            pr_node(11, comments=[("c-other-bot", Bot("other-bot"), "unlisted bot", AFTER)]),
+            pr_node(12, comments=[("c-ghost", None, "anonymous", AFTER)]),
+            pr_node(13, decision="APPROVED", reviews=[("r-stale", "rev-a", "CHANGES_REQUESTED", "old ask", BEFORE)]),
+            pr_node(14, comments=[("c-at-head", "rev-a", "same second as the push", HEAD_DATE)]),
+            pr_node(15, comments=[("c-wide", "rev-a", "w" * 100, AFTER)]),
+        ]
+    )
     h.fake.sessions["work"] = [session(f"s-{n}", f"pr-widgets-{n}") for n in range(1, 16)]
     assert h.run() == 0, h.out
     state = h.snapshot() or {}
-    expected = {1: {"t1"}, 2: {"r-cr"}, 3: {"c-after"}, 4: {"rv-note"}, 5: {"ci:" + head_of(5)},
-                6: {"ci:" + head_of(6)}, 7: set(), 8: set(), 9: {"changes-requested:" + head_of(9)},
-                10: {"r-new"}, 11: {"c-other-bot"}, 12: {"c-ghost"}, 13: set(), 14: set(), 15: {"c-wide"}}
+    expected = {
+        1: {"t1"},
+        2: {"r-cr"},
+        3: {"c-after"},
+        4: {"rv-note"},
+        5: {"ci:" + head_of(5)},
+        6: {"ci:" + head_of(6)},
+        7: set(),
+        8: set(),
+        9: {"changes-requested:" + head_of(9)},
+        10: {"r-new"},
+        11: {"c-other-bot"},
+        12: {"c-ghost"},
+        13: set(),
+        14: set(),
+        15: {"c-wide"},
+    }
     for number, ids in expected.items():
         assert set(state.get(pr_url(WIDGETS, number), [])) == ids, number
     assert "w" * 100 in h.out
@@ -95,11 +172,13 @@ def test_feedback_items_per_rule(h):
 
 
 def test_ignore_logins_are_globs_and_default_to_bot_suffix(h):
-    h.add_repo(prs=[
-        pr_node(1, comments=[("c-ci", "ci-bot", "from the ci bot", AFTER)]),
-        pr_node(2, comments=[("c-renovate", "renovate[bot]", "update", AFTER)]),
-        pr_node(3, comments=[("c-scan", "scan-deps", "scan", AFTER)]),
-    ])
+    h.add_repo(
+        prs=[
+            pr_node(1, comments=[("c-ci", "ci-bot", "from the ci bot", AFTER)]),
+            pr_node(2, comments=[("c-renovate", "renovate[bot]", "update", AFTER)]),
+            pr_node(3, comments=[("c-scan", "scan-deps", "scan", AFTER)]),
+        ]
+    )
     del h.extra["ignore_logins"]
     h.fake.sessions["work"] = [session(f"s-{n}", f"pr-widgets-{n}") for n in (1, 2, 3)]
     assert h.run() == 0, h.out
@@ -118,14 +197,16 @@ def test_dry_run_prints_routes_and_changes_nothing(h):
         8: ("wait: checks pending", pr_node(8, decision="APPROVED", rollup="PENDING")),
         10: ("wait: mergeability unknown", ready_pr(10, mergeable="UNKNOWN")),
     }
-    h.add_repo(prs=[
-        comment_on(1),
-        comment_on(2, "reply on the open session"),
-        ready_pr(3),
-        pr_node(5, draft=True, threads=[("t-draft", False)]),
-        ready_pr(9, mergeable="CONFLICTING"),
-        *(node for _, node in waits.values()),
-    ])
+    h.add_repo(
+        prs=[
+            comment_on(1),
+            comment_on(2, "reply on the open session"),
+            ready_pr(3),
+            pr_node(5, draft=True, threads=[("t-draft", False)]),
+            ready_pr(9, mergeable="CONFLICTING"),
+            *(node for _, node in waits.values()),
+        ]
+    )
     h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
     assert h.run(dry=True) == 0, h.out
     url = lambda n: pr_url(WIDGETS, n)
@@ -149,7 +230,11 @@ def test_dry_run_calls_nothing_that_writes_and_says_what_it_would_do(h):
     h.add_repo(prs=[asks(1), asks(2), ready_pr(3)])
     h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, "acme/revs")])
     h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
-    before = {pr_url(WIDGETS, 9): ["gone"], pr_url("acme/revs", 9): ["gone"], "review:" + pr_url("acme/revs", 9): [OLD_HEAD]}
+    before = {
+        pr_url(WIDGETS, 9): ["gone"],
+        pr_url("acme/revs", 9): ["gone"],
+        "review:" + pr_url("acme/revs", 9): [OLD_HEAD],
+    }
     h.write_state(before)
     text = h.state_text()
     assert h.run(dry=True) == 0, h.out
@@ -180,8 +265,9 @@ def test_a_dry_run_after_a_real_run_still_sends_nothing_and_prunes_nothing(h):
 
 
 def test_new_feedback_opens_a_session_and_records_ids_after_launch(h):
-    path = h.add_repo(prs=[pr_node(7, threads=[("t1", False)],
-                                   comments=[("c1", "rev-a", "please fix the label", AFTER)])])
+    path = h.add_repo(
+        prs=[pr_node(7, threads=[("t1", False)], comments=[("c1", "rev-a", "please fix the label", AFTER)])]
+    )
     assert h.run() == 0, h.out
     url = pr_url(WIDGETS, 7)
     kickoff = h.kickoffs / "pr-widgets-7.md"
@@ -189,8 +275,21 @@ def test_new_feedback_opens_a_session_and_records_ids_after_launch(h):
     assert len(h.adds()) == 1
     launch = h.adds()[0]
     assert len(h.adds()) == 1
-    assert launch.cmd == ["aoe", "add", target, "-p", "work", "--tool", "claude", "--title", "pr-widgets-7",
-                          "--trust-hooks", "--launch", "--prompt", launch.prompt]
+    assert launch.cmd == [
+        "aoe",
+        "add",
+        target,
+        "-p",
+        "work",
+        "--tool",
+        "claude",
+        "--title",
+        "pr-widgets-7",
+        "--trust-hooks",
+        "--launch",
+        "--prompt",
+        launch.prompt,
+    ]
     assert launch.prompt.startswith(f"Read {kickoff} ")
     assert launch.kickoff == kickoff
     text = h.fake.kickoffs["pr-widgets-7"]
@@ -232,11 +331,15 @@ def test_sent_items_do_not_relaunch_or_block_the_ready_list(h):
     human = lambda n: [(f"c{n}", "rev-a", "a question", AFTER)]
     settled = {
         6: ("wait: comments since last push (by rev-a)", ready_pr(6, comments=human(6))),
-        7: ("wait: comments since last push (by rev-a)",
-            ready_pr(7, reviews=[("r7", "rev-a", "COMMENTED", "one nit", AFTER)])),
+        7: (
+            "wait: comments since last push (by rev-a)",
+            ready_pr(7, reviews=[("r7", "rev-a", "COMMENTED", "one nit", AFTER)]),
+        ),
         8: ("wait: comments since last push (by ghost)", ready_pr(8, comments=[("c8", None, "anonymous", AFTER)])),
-        9: ("wait: comments since last push (by ghost)",
-            ready_pr(9, reviews=[("r9", None, "COMMENTED", "anonymous nit", AFTER)])),
+        9: (
+            "wait: comments since last push (by ghost)",
+            ready_pr(9, reviews=[("r9", None, "COMMENTED", "anonymous nit", AFTER)]),
+        ),
         10: ("ready", ready_pr(10, comments=[("c10", "rev-a", "old question", BEFORE)])),
         11: ("ready", ready_pr(11, comments=[("c11", ACCOUNT, "my reply", AFTER)])),
         12: ("ready", ready_pr(12, comments=[("c12", "ci-bot", "listed login", AFTER)])),
@@ -248,22 +351,34 @@ def test_sent_items_do_not_relaunch_or_block_the_ready_list(h):
         18: ("wait: checks pending", pr_node(18, decision="APPROVED", rollup="PENDING", comments=human(18))),
         19: ("wait: not mergeable (CONFLICTING)", ready_pr(19, mergeable="CONFLICTING", comments=human(19))),
         20: ("wait: unresolved threads", ready_pr(20, threads=[("t20", False)], comments=human(20))),
-        21: ("wait: comments since last push (by rev-a, rev-b)",
-             ready_pr(21, comments=[("c21a", "rev-a", "first question", AFTER),
-                                    ("c21b", "rev-b", "second question", AFTER)])),
+        21: (
+            "wait: comments since last push (by rev-a, rev-b)",
+            ready_pr(
+                21, comments=[("c21a", "rev-a", "first question", AFTER), ("c21b", "rev-b", "second question", AFTER)]
+            ),
+        ),
     }
-    h.add_repo(prs=[
-        ready_pr(1, comments=[("c-bot", Bot("other-bot"), "old note", AFTER)]),
-        pr_node(2, threads=[("t-old2", False)]),
-        ready_pr(3, threads=[("t-old3", False), ("t-new3", False)]),
-        ready_pr(4),
-        ready_pr(5, threads=[("t-old5", False)]),
-        *(node for _, node in settled.values()),
-    ])
+    h.add_repo(
+        prs=[
+            ready_pr(1, comments=[("c-bot", Bot("other-bot"), "old note", AFTER)]),
+            pr_node(2, threads=[("t-old2", False)]),
+            ready_pr(3, threads=[("t-old3", False), ("t-new3", False)]),
+            ready_pr(4),
+            ready_pr(5, threads=[("t-old5", False)]),
+            *(node for _, node in settled.values()),
+        ]
+    )
     with_inbox(h, "s-ready")
     url = lambda n: pr_url(WIDGETS, n)
-    h.write_state({url(1): ["c-bot"], url(2): ["t-old2"], url(3): ["t-old3"], url(5): ["t-old5"],
-                   **{url(n): ids_of(node) for n, (_, node) in settled.items()}})
+    h.write_state(
+        {
+            url(1): ["c-bot"],
+            url(2): ["t-old2"],
+            url(3): ["t-old3"],
+            url(5): ["t-old5"],
+            **{url(n): ids_of(node) for n, (_, node) in settled.items()},
+        }
+    )
     assert h.run() == 0, h.out
     assert titles(h.adds()) == ["pr-widgets-3"]
     assert h.route_lines(url(1)) == [f"{url(1)} ready"]
@@ -429,15 +544,24 @@ def test_a_failed_repo_item_with_nothing_else_to_send_sends_nothing(h):
 SESSION_CASES = [
     ("live titled session", [session("s-title", "pr-widgets-289")], "s-title"),
     ("trashed titled session is ignored", [session("s-title", "pr-widgets-289", "trashed")], None),
-    ("titled session in another profile is ignored",
-     [session("s-title", "pr-widgets-289", profile="other")], None),
+    ("titled session in another profile is ignored", [session("s-title", "pr-widgets-289", profile="other")], None),
     ("another title is ignored", [session("s-ip", "other")], None),
-    ("newest of two titled sessions wins",
-     [session("s-old", "pr-widgets-289", created="2026-12-13T08:00:00Z"),
-      session("s-new", "pr-widgets-289", created="2026-12-14T09:00:00Z")], "s-new"),
-    ("newest titled session wins whatever the listing order",
-     [session("s-new", "pr-widgets-289", created="2026-12-14T09:00:00Z"),
-      session("s-old", "pr-widgets-289", created="2026-12-13T08:00:00Z")], "s-new"),
+    (
+        "newest of two titled sessions wins",
+        [
+            session("s-old", "pr-widgets-289", created="2026-12-13T08:00:00Z"),
+            session("s-new", "pr-widgets-289", created="2026-12-14T09:00:00Z"),
+        ],
+        "s-new",
+    ),
+    (
+        "newest titled session wins whatever the listing order",
+        [
+            session("s-new", "pr-widgets-289", created="2026-12-14T09:00:00Z"),
+            session("s-old", "pr-widgets-289", created="2026-12-13T08:00:00Z"),
+        ],
+        "s-new",
+    ),
 ]
 
 
@@ -446,8 +570,9 @@ SESSION_CASES = [
 def test_existing_session_gets_the_kickoff_by_title(h, profile, label, sessions, target):
     url = pr_url(WIDGETS, 289)
     path = h.add_repo(profile=profile, prs=[comment_on(289, "check the spacing")])
-    h.fake.sessions["all"] = [{**item, "profile": profile if item["profile"] == "work" else item["profile"]}
-                              for item in sessions]
+    h.fake.sessions["all"] = [
+        {**item, "profile": profile if item["profile"] == "work" else item["profile"]} for item in sessions
+    ]
     assert h.run() == 0, h.out
     assert ["aoe", "list", "--json", "--all", "-p", profile] in [c for c, _ in h.fake.calls]
     if target is None:
@@ -467,8 +592,12 @@ def test_a_gh_account_without_a_token_is_skipped_once_and_does_not_fail_the_run(
     h.add_repo(WIDGETS, account="acct-one", prs=[comment_on(1)])
     h.add_repo("acme/gadgets", account="acct-two", prs=[comment_on(2)])
     h.add_repo("acme/gizmos", account="acct-two", prs=[comment_on(3)])
-    h.add_repo("acme/doodads", account="acct-three", profile="p2",
-               prs=[pr_node(4, "acme/doodads", comments=[("c-4", "rev-a", "please rename", AFTER)])])
+    h.add_repo(
+        "acme/doodads",
+        account="acct-three",
+        profile="p2",
+        prs=[pr_node(4, "acme/doodads", comments=[("c-4", "rev-a", "please rename", AFTER)])],
+    )
     h.add_repo("acme/sprockets", account="acct-four", profile="p2", prs=[ready_pr(5, "acme/sprockets")])
     del h.fake.tokens["acct-two"], h.fake.tokens["acct-four"]
     env = {"GH_TOKEN": "inherited-gh", "GITHUB_TOKEN": "inherited-github"}
@@ -477,7 +606,9 @@ def test_a_gh_account_without_a_token_is_skipped_once_and_does_not_fail_the_run(
     assert h.lines_with("skip acct-two: no gh token") == ["skip acct-two: no gh token"]
     assert h.lines_with("skip acct-four: no gh token") == ["skip acct-four: no gh token"]
     assert sorted((name, account) for name, account, _ in h.fake.graphql) == [
-        ("acme/doodads", "acct-three"), (WIDGETS, "acct-one")]
+        ("acme/doodads", "acct-three"),
+        (WIDGETS, "acct-one"),
+    ]
     seen = {name: call_env for name, _, call_env in h.fake.graphql}
     assert seen[WIDGETS]["GH_TOKEN"] == "tok-acct-one"
     assert "GITHUB_TOKEN" not in seen[WIDGETS]
@@ -511,6 +642,7 @@ def set_flag(path, flag):
         for key in path:
             target = target[key]
         target[flag] = True
+
     return on_node(change)
 
 
@@ -522,6 +654,7 @@ def draft_with(change):
     def apply(node):
         node["isDraft"] = True
         change(node)
+
     return on_node(apply)
 
 
@@ -550,7 +683,8 @@ GITHUB_ONE_PR = {
     "mergeable not a string": set_to("mergeable", 3),
     "reviewDecision not a string": set_to("reviewDecision", 7),
     "check rollup state not a string": on_node(
-        lambda n: n["commits"]["nodes"][0]["commit"].update(statusCheckRollup={"state": 1})),
+        lambda n: n["commits"]["nodes"][0]["commit"].update(statusCheckRollup={"state": 1})
+    ),
     "no head commit": on_node(lambda n: n["commits"]["nodes"].clear()),
     "no head commit date": on_node(lambda n: n["commits"]["nodes"][0]["commit"].pop("committedDate")),
     "no reviewThreads": drop("reviewThreads"),
@@ -565,18 +699,16 @@ GITHUB_ONE_PR = {
     "comment __typename not a string": in_first("comments", lambda c: c["author"].update(__typename=4)),
     "review author has no __typename": in_first("reviews", lambda r: r["author"].pop("__typename")),
     "review __typename not a string": in_first("reviews", lambda r: r["author"].update(__typename=None)),
-    "comment createdAt without a timezone": in_first(
-        "comments", lambda c: c.update(createdAt="2026-12-10T10:00:00")),
-    "review createdAt without a timezone": in_first(
-        "reviews", lambda r: r.update(createdAt="2026-12-10T10:00:00")),
+    "comment createdAt without a timezone": in_first("comments", lambda c: c.update(createdAt="2026-12-10T10:00:00")),
+    "review createdAt without a timezone": in_first("reviews", lambda r: r.update(createdAt="2026-12-10T10:00:00")),
     "head commit date without a timezone": on_node(
-        lambda n: n["commits"]["nodes"][0]["commit"].update(committedDate="2026-12-10T10:00:00")),
+        lambda n: n["commits"]["nodes"][0]["commit"].update(committedDate="2026-12-10T10:00:00")
+    ),
     "thread id null": in_first("reviewThreads", lambda t: t.update(id=None)),
     "thread id not a string": in_first("reviewThreads", lambda t: t.update(id=5)),
 }
 GITHUB_DRAFTS = {
-    "draft with more pages of comments": draft_with(
-        lambda n: n["comments"]["pageInfo"].update(hasPreviousPage=True)),
+    "draft with more pages of comments": draft_with(lambda n: n["comments"]["pageInfo"].update(hasPreviousPage=True)),
     "draft with no head commit": draft_with(lambda n: n["commits"]["nodes"].clear()),
 }
 GITHUB_URL_LESS = {
@@ -594,15 +726,26 @@ GITHUB_CASES = (
 @pytest.mark.parametrize(("case", "scope"), GITHUB_CASES)
 def test_malformed_github_answers_fail_only_the_unreadable_part(h, case, scope):
     broken = "acme/broken"
-    h.add_repo(broken, prs=[
-        pr_node(1, broken, threads=[("t-bad", False)], comments=[("c-bad", "rev-a", "hi", AFTER)],
-                reviews=[("r-bad", "rev-a", "COMMENTED", "a note", AFTER)]),
-        ready_pr(2, broken, title="Broken repo ready"),
-        pr_node(3, broken, threads=[("t-3", False)]),
-    ])
-    good = h.add_repo("acme/good", account="good-dev", profile="p2",
-                      prs=[pr_node(5, "acme/good", threads=[("t-good", False)]),
-                           ready_pr(6, "acme/good", title="Good one")])
+    h.add_repo(
+        broken,
+        prs=[
+            pr_node(
+                1,
+                broken,
+                threads=[("t-bad", False)],
+                comments=[("c-bad", "rev-a", "hi", AFTER)],
+                reviews=[("r-bad", "rev-a", "COMMENTED", "a note", AFTER)],
+            ),
+            ready_pr(2, broken, title="Broken repo ready"),
+            pr_node(3, broken, threads=[("t-3", False)]),
+        ],
+    )
+    good = h.add_repo(
+        "acme/good",
+        account="good-dev",
+        profile="p2",
+        prs=[pr_node(5, "acme/good", threads=[("t-good", False)]), ready_pr(6, "acme/good", title="Good one")],
+    )
     if callable(case):
         case(h.fake.search[broken])
     else:
@@ -625,8 +768,11 @@ def test_malformed_github_answers_fail_only_the_unreadable_part(h, case, scope):
         assert sorted(titles(h.adds())) == ["pr-broken-3", "pr-good-5"]
         assert h.route_lines(pr_url(broken, 2)) == [f"{pr_url(broken, 2)} ready"]
         assert len(h.route_lines(pr_url(broken, 3))) == 1
-        failed = [line for line in h.lines_with(broken)
-                  if not line.startswith((pr_url(broken, 2) + " ", pr_url(broken, 3) + " "))]
+        failed = [
+            line
+            for line in h.lines_with(broken)
+            if not line.startswith((pr_url(broken, 2) + " ", pr_url(broken, 3) + " "))
+        ]
         assert len(failed) == 1, h.out
         assert len(failed[0].split()) > 1
         if scope == "pr":
@@ -649,10 +795,14 @@ GITHUB_REVIEW_SKIPPED = {
     4: (dict(reviews=[(ACCOUNT, "APPROVED", head_of(4))]), "approved by me"),
     5: (dict(reviews=[(ACCOUNT, "DISMISSED", OLD_HEAD)]), "approved by me"),
     6: (dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(6))]), "waiting on the author"),
-    7: (dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(7)), ("rev-a", "COMMENTED", head_of(7))]),
-        "waiting on the author"),
-    8: (dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(8)), ("rev-b", "APPROVED", head_of(8))]),
-        "waiting on the author"),
+    7: (
+        dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(7)), ("rev-a", "COMMENTED", head_of(7))]),
+        "waiting on the author",
+    ),
+    8: (
+        dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(8)), ("rev-b", "APPROVED", head_of(8))]),
+        "waiting on the author",
+    ),
 }
 GITHUB_REVIEW_OFFERED = {
     10: dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(10)), ("rev-a", "APPROVED", head_of(10))]),
@@ -679,7 +829,8 @@ def test_github_review_prs_that_are_skipped_or_current_launch_nothing_and_the_re
     h.fake.extra_remotes[str(path)] = {"fork-user": "git@github.com:fork-user/revs.git"}
     h.fake.review_search["acme/revs"] = search_answer(
         [review_node(n, **kwargs) for n, (kwargs, _) in GITHUB_REVIEW_SKIPPED.items()]
-        + [review_node(n, **kwargs) for n, kwargs in {**GITHUB_REVIEW_OFFERED, **GITHUB_REVIEW_CURRENT}.items()])
+        + [review_node(n, **kwargs) for n, kwargs in {**GITHUB_REVIEW_OFFERED, **GITHUB_REVIEW_CURRENT}.items()]
+    )
     assert h.run(dry=dry) == 0, h.out
     assert [name for name, _, _ in h.fake.review_graphql] == ["acme/revs"]
     for number, (_, why) in GITHUB_REVIEW_SKIPPED.items():
@@ -706,10 +857,14 @@ def test_each_repo_gets_only_the_passes_its_lists_name(h):
     h.add_repo("acme/sweep-only")
     assert h.run() == 0, h.out
     assert sorted((name, account) for name, account, _ in h.fake.review_graphql) == [
-        ("acme/both", ACCOUNT), ("acme/rev-only", "acct-rev")]
+        ("acme/both", ACCOUNT),
+        ("acme/rev-only", "acct-rev"),
+    ]
     assert sorted(name for name, _, _ in h.fake.graphql) == ["acme/both", "acme/sweep-only"]
     assert {name: call_env["GH_TOKEN"] for name, _, call_env in h.fake.review_graphql} == {
-        "acme/both": f"tok-{ACCOUNT}", "acme/rev-only": "tok-acct-rev"}
+        "acme/both": f"tok-{ACCOUNT}",
+        "acme/rev-only": "tok-acct-rev",
+    }
     assert h.lines_with("no PRs to review") == ["acme/both: no PRs to review", "acme/rev-only: no PRs to review"]
     assert h.all_launches() == []
 
@@ -783,12 +938,15 @@ GITHUB_REVIEW_CASES = (
 @pytest.mark.parametrize(("case", "scope"), GITHUB_REVIEW_CASES)
 def test_malformed_github_review_answers_fail_only_the_unreadable_part(h, case, scope):
     broken = "acme/broken"
-    h.add_repo(broken, review_only=True, review_prs=[
-        review_node(1, broken, reviews=[("rev-b", "COMMENTED", head_of(1))]),
-        review_node(2, broken, draft=True),
-    ])
-    h.add_repo("acme/good", account="good-dev", review_only=True,
-               review_prs=[review_node(5, "acme/good", draft=True)])
+    h.add_repo(
+        broken,
+        review_only=True,
+        review_prs=[
+            review_node(1, broken, reviews=[("rev-b", "COMMENTED", head_of(1))]),
+            review_node(2, broken, draft=True),
+        ],
+    )
+    h.add_repo("acme/good", account="good-dev", review_only=True, review_prs=[review_node(5, "acme/good", draft=True)])
     if callable(case):
         case(h.fake.review_search[broken])
     else:
@@ -820,8 +978,10 @@ ADO_REVIEW_SKIPPED = {
     5: (dict(reviewers=[reviewer(ME_SHOP, 10)]), "approved by me"),
     6: (dict(reviewers=[reviewer(ME_SHOP.upper(), 5)]), "approved by me"),
     7: (dict(reviewers=[reviewer("rev-a@shop.example", -5)]), "waiting on the author"),
-    8: (dict(reviewers=[reviewer("rev-a@shop.example", 10), reviewer("rev-b@shop.example", -10)]),
-        "waiting on the author"),
+    8: (
+        dict(reviewers=[reviewer("rev-a@shop.example", 10), reviewer("rev-b@shop.example", -10)]),
+        "waiting on the author",
+    ),
     9: (dict(fork=True), "fork with no remote"),
 }
 ADO_REVIEW_OFFERED = {
@@ -835,9 +995,11 @@ ADO_REVIEW_OFFERED = {
 
 @pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
 def test_azure_devops_review_prs_that_are_skipped_say_why_and_the_rest_are_batched(h, dry):
-    h.add_shop(review_only=True, review_prs=[
-        ado_review(n, **kwargs) for n, (kwargs, _) in ADO_REVIEW_SKIPPED.items()
-    ] + [ado_review(n, **kwargs) for n, kwargs in ADO_REVIEW_OFFERED.items()])
+    h.add_shop(
+        review_only=True,
+        review_prs=[ado_review(n, **kwargs) for n, (kwargs, _) in ADO_REVIEW_SKIPPED.items()]
+        + [ado_review(n, **kwargs) for n, kwargs in ADO_REVIEW_OFFERED.items()],
+    )
     assert h.run(dry=dry) == 0, h.out
     listings = h.commands(lambda cmd: cmd[:4] == ["az", "repos", "pr", "list"])
     assert len(listings) == 1
@@ -872,6 +1034,7 @@ def without(*path):
         for key in path[:-1]:
             target = target[key]
         del target[path[-1]]
+
     return change
 
 
@@ -931,18 +1094,23 @@ ADO_REVIEW_CASES = (
 
 @pytest.mark.parametrize(("case", "scope"), ADO_REVIEW_CASES)
 def test_malformed_azure_devops_review_answers_fail_only_the_unreadable_part(h, case, scope):
-    h.add_shop(review_only=True, review_prs=[
-        ado_review(1, reviewers=[reviewer("rev-b@shop.example", 0)]),
-        ado_review(2, draft=True),
-    ])
+    h.add_shop(
+        review_only=True,
+        review_prs=[
+            ado_review(1, reviewers=[reviewer("rev-b@shop.example", 0)]),
+            ado_review(2, draft=True),
+        ],
+    )
     h.add_ledger(review_only=True, account="good-dev", review_prs=[ado_review(5, draft=True)])
     if callable(case):
         case(h.fake.az_review_prs[SHOP_REPO])
     else:
         h.fake.az_review_prs[SHOP_REPO] = case
     assert h.run() == 1, h.out
-    listed = [option(cmd, "--repository") for cmd in h.commands(
-        lambda cmd: cmd[:4] == ["az", "repos", "pr", "list"] and "--creator" not in cmd)]
+    listed = [
+        option(cmd, "--repository")
+        for cmd in h.commands(lambda cmd: cmd[:4] == ["az", "repos", "pr", "list"] and "--creator" not in cmd)
+    ]
     assert sorted(listed) == sorted([SHOP_REPO, LEDGER_REPO])
     good = ledger_url(5)
     assert h.route_lines(good) == [f"{good} skip: draft"]
@@ -1067,8 +1235,12 @@ def prune_setup(h):
     gadgets, broken = "acme/gadgets", "acme/broken"
     url = pr_url
     before = {
-        url(WIDGETS, 1): ["old"], url(WIDGETS, 2): ["draft"], url(WIDGETS, 9): ["gone"],
-        url(gadgets, 4): ["gone-too"], url("acme/widgets-extra", 1): ["other"], url(broken, 3): ["kept"],
+        url(WIDGETS, 1): ["old"],
+        url(WIDGETS, 2): ["draft"],
+        url(WIDGETS, 9): ["gone"],
+        url(gadgets, 4): ["gone-too"],
+        url("acme/widgets-extra", 1): ["other"],
+        url(broken, 3): ["kept"],
         READY_KEY: [url(WIDGETS, 1)],
     }
     h.add_repo(prs=[ready_pr(1), ready_pr(2, draft=True)])
@@ -1133,8 +1305,13 @@ def test_each_sweep_repo_runs_with_its_profile_and_account_at_its_configured_che
     ]
     expected, queried = [], []
     for number, (name, profile, account, where) in enumerate(cases, 1):
-        path = h.add_repo(name, account=account, profile=profile, where=where,
-                          prs=[pr_node(number, name, threads=[(f"t{number}", False)])])
+        path = h.add_repo(
+            name,
+            account=account,
+            profile=profile,
+            where=where,
+            prs=[pr_node(number, name, threads=[(f"t{number}", False)])],
+        )
         title = f"pr-{name.split('/')[1]}-{number}"
         expected.append((wt(path, f"feat/pr-{number}"), title, profile))
         queried.append((name, account))
@@ -1156,22 +1333,33 @@ def test_ado_prs_are_listed_per_creator_with_the_repo_azure_dirs_and_keyed_by_ur
     assert ledger_url(201) == "https://dev.azure.com/second-org/Back%20Office/_git/ledger-api/pullrequest/201"
     assert h.route_lines(shop_url(102)) == []
     assert h.route_lines(shop_url(103)) == [f"{shop_url(103)} wait: not approved (no review)"]
-    assert sorted(placed(h.adds())) == sorted([
-        (wt(shop, "feat/ado-101"), "pr-storefront-101", "work"),
-        (wt(ledger, "feat/ado-201"), "pr-ledger-api-201", "work")])
+    assert sorted(placed(h.adds())) == sorted(
+        [
+            (wt(shop, "feat/ado-101"), "pr-storefront-101", "work"),
+            (wt(ledger, "feat/ado-201"), "pr-ledger-api-201", "work"),
+        ]
+    )
     assert shop_url(101) in h.fake.kickoffs["pr-storefront-101"]
-    listing = {option(cmd, "--repository", "-r"): cmd for cmd, _, _ in h.fake.az_calls
-               if cmd[:4] == ["az", "repos", "pr", "list"]}
+    listing = {
+        option(cmd, "--repository", "-r"): cmd
+        for cmd, _, _ in h.fake.az_calls
+        if cmd[:4] == ["az", "repos", "pr", "list"]
+    }
     assert set(listing) == {SHOP_REPO, LEDGER_REPO}
-    for repo, user, org_url, project in ((SHOP_REPO, ME_SHOP, SHOP_ORG_URL, SHOP_PROJECT),
-                                         (LEDGER_REPO, ME_LEDGER, LEDGER_ORG_URL, "Back Office")):
+    for repo, user, org_url, project in (
+        (SHOP_REPO, ME_SHOP, SHOP_ORG_URL, SHOP_PROJECT),
+        (LEDGER_REPO, ME_LEDGER, LEDGER_ORG_URL, "Back Office"),
+    ):
         cmd = listing[repo]
         assert option(cmd, "--creator") == user
         assert option(cmd, "--status") == "active"
         assert any(part.rstrip("/") == org_url for part in cmd), cmd
         assert project in cmd
-    shop_calls = [(cmd, call_env) for cmd, call_env, _ in h.fake.az_calls
-                  if SHOP_REPO in " ".join(cmd) or "example-org" in " ".join(cmd)]
+    shop_calls = [
+        (cmd, call_env)
+        for cmd, call_env, _ in h.fake.az_calls
+        if SHOP_REPO in " ".join(cmd) or "example-org" in " ".join(cmd)
+    ]
     assert len(shop_calls) >= 4
     for cmd, call_env in shop_calls:
         assert call_env["AZURE_CONFIG_DIR"] == str(h.az_dir), cmd
@@ -1186,8 +1374,12 @@ def test_ado_prs_are_listed_per_creator_with_the_repo_azure_dirs_and_keyed_by_ur
 
 def test_ado_state_pruning_keeps_other_hosts_and_repos(h):
     before = {
-        shop_url(101): ["old"], shop_url(102): ["draft"], shop_url(999): ["gone"], ledger_url(888): ["gone-ledger"],
-        ado_url_other(7): ["other repo"], pr_url(WIDGETS, 4): ["github"],
+        shop_url(101): ["old"],
+        shop_url(102): ["draft"],
+        shop_url(999): ["gone"],
+        ledger_url(888): ["gone-ledger"],
+        ado_url_other(7): ["other repo"],
+        pr_url(WIDGETS, 4): ["github"],
     }
     h.add_shop(prs=[ado_pr(101), ado_pr(102, draft=True), ado_pr(103)])
     h.fake.az_threads[101] = threads_answer(thread(1, [comment(11, REV_A)]))
@@ -1209,22 +1401,29 @@ def test_ado_receive_items_and_the_ready_rule(h):
     build_ok = [policy("Build", "approved")]
     merge_rejected = policy("Require a merge strategy", "rejected")
     prs = {
-        201: (ado_pr(201), threads_answer(
-            thread(1, [comment(11, REV_A)]),
-            thread(2, [comment(21, REV_A), comment(22, REV_B)], status="pending"),
-            thread(3, [comment(31, REV_A)], status="fixed"),
-            thread(4, [comment(41, REV_A)], deleted=True),
-            thread(5, [comment(51, REV_A, kind="system"), comment(52, REV_B)]),
-            thread(6, [comment(61, REV_A), comment(62, ME)]),
-            thread(7, [comment(71, REV_A), comment(72, BUILD_BOT)]),
-            thread(8, [comment(81, ME), comment(82, REV_B)]),
-            thread(9, [comment(91, REV_A), comment(92, bot)]),
-        ), []),
+        201: (
+            ado_pr(201),
+            threads_answer(
+                thread(1, [comment(11, REV_A)]),
+                thread(2, [comment(21, REV_A), comment(22, REV_B)], status="pending"),
+                thread(3, [comment(31, REV_A)], status="fixed"),
+                thread(4, [comment(41, REV_A)], deleted=True),
+                thread(5, [comment(51, REV_A, kind="system"), comment(52, REV_B)]),
+                thread(6, [comment(61, REV_A), comment(62, ME)]),
+                thread(7, [comment(71, REV_A), comment(72, BUILD_BOT)]),
+                thread(8, [comment(81, ME), comment(82, REV_B)]),
+                thread(9, [comment(91, REV_A), comment(92, bot)]),
+            ),
+            [],
+        ),
         202: (ado_pr(202, reviewers=[*approved, reviewer(REV_B["uniqueName"], -5)]), None, []),
         203: (ado_pr(203, reviewers=[reviewer(REV_B["uniqueName"], -10)]), None, []),
         204: (ado_pr(204, reviewers=approved), None, [policy("Build", "rejected"), merge_rejected]),
-        205: (ado_pr(205, reviewers=approved), None,
-              [policy("Build", "rejected", enabled=False), policy("Build", "rejected", deleted=True)]),
+        205: (
+            ado_pr(205, reviewers=approved),
+            None,
+            [policy("Build", "rejected", enabled=False), policy("Build", "rejected", deleted=True)],
+        ),
         206: (ado_pr(206, reviewers=[reviewer(REV_A["uniqueName"], 5)]), None, []),
         207: (ado_pr(207, reviewers=approved), None, [*build_ok, merge_rejected]),
         208: (ado_pr(208, reviewers=approved), None, [policy("Build", "queued")]),
@@ -1232,11 +1431,18 @@ def test_ado_receive_items_and_the_ready_rule(h):
         210: (ado_pr(210), None, []),
         211: (ado_pr(211, reviewers=approved, merge="queued"), None, []),
         212: (ado_pr(212, reviewers=approved), threads_answer(thread(1, [comment(121, REV_A), comment(122, ME)])), []),
-        213: (ado_pr(213, reviewers=approved),
-              threads_answer(thread(1, [comment(131, REV_A), comment(132, BUILD_BOT)], status="pending")), []),
-        214: (ado_pr(214, reviewers=approved),
-              threads_answer(thread(1, [comment(141, REV_A)], status="fixed"),
-                             thread(2, [comment(142, REV_A)], status="closed")), []),
+        213: (
+            ado_pr(213, reviewers=approved),
+            threads_answer(thread(1, [comment(131, REV_A), comment(132, BUILD_BOT)], status="pending")),
+            [],
+        ),
+        214: (
+            ado_pr(214, reviewers=approved),
+            threads_answer(
+                thread(1, [comment(141, REV_A)], status="fixed"), thread(2, [comment(142, REV_A)], status="closed")
+            ),
+            [],
+        ),
         215: (ado_pr(215, reviewers=[reviewer(REV_A["uniqueName"], 0)]), None, []),
     }
     h.add_shop(prs=[pr for pr, _, _ in prs.values()])
@@ -1245,8 +1451,12 @@ def test_ado_receive_items_and_the_ready_rule(h):
             h.fake.az_threads[number] = threads
         h.fake.az_policies[number] = policies
     waits = {
-        208: "wait: checks pending", 209: "wait: checks pending", 210: "wait: not approved (no review)",
-        211: "wait: mergeability unknown", 212: "wait: unresolved threads", 213: "wait: unresolved threads",
+        208: "wait: checks pending",
+        209: "wait: checks pending",
+        210: "wait: not approved (no review)",
+        211: "wait: mergeability unknown",
+        212: "wait: unresolved threads",
+        213: "wait: unresolved threads",
         215: "wait: not approved (no review)",
     }
     assert h.run(dry=True) == 0, h.out
@@ -1396,13 +1606,17 @@ def test_a_failing_az_account_is_asked_once_per_org_and_fails_that_orgs_repos(h,
     h.fake.az_threads[401] = threads_answer(thread(2, [comment(21, person("rev@ledger.example"))]))
     h.fake.az_user_fail["shop"] = answer
     assert h.run() == 1, h.out
-    shows = [call_env for cmd, call_env, _ in h.fake.az_calls if cmd[:3] == ["az", "account", "show"]
-             and ".azure-shop" in (call_env or {}).get("AZURE_CONFIG_DIR", "")]
+    shows = [
+        call_env
+        for cmd, call_env, _ in h.fake.az_calls
+        if cmd[:3] == ["az", "account", "show"] and ".azure-shop" in (call_env or {}).get("AZURE_CONFIG_DIR", "")
+    ]
     assert len(shows) == 1
     named = [line for line in h.lines if SHOP_ORG in line or SHOP_REPO in line or "other-api" in line]
     assert len(named) >= 2, h.out
-    listed = [option(cmd, "--repository", "-r") for cmd, _, _ in h.fake.az_calls
-              if cmd[:4] == ["az", "repos", "pr", "list"]]
+    listed = [
+        option(cmd, "--repository", "-r") for cmd, _, _ in h.fake.az_calls if cmd[:4] == ["az", "repos", "pr", "list"]
+    ]
     assert listed == [LEDGER_REPO]
     assert titles(h.adds()) == ["pr-ledger-api-401"]
     assert set(h.snapshot() or {}) == {ledger_url(401)}
@@ -1436,10 +1650,12 @@ def test_a_fourth_red_head_goes_to_the_inbox_once_not_to_receive(h):
     h.fake.sessions["work"] = [session("s-41", "pr-widgets-41"), session("s-42", "pr-widgets-42")]
     with_inbox(h, "s-co")
     url = lambda number: pr_url(WIDGETS, number)
-    h.write_state({
-        url(41): ["c-old", "ci:" + "a1" * 20, "ci:" + "a2" * 20, "ci:" + "a3" * 20],
-        url(42): ["ci:" + "b1" * 20, "ci:" + "b2" * 20],
-    })
+    h.write_state(
+        {
+            url(41): ["c-old", "ci:" + "a1" * 20, "ci:" + "a2" * 20, "ci:" + "a3" * 20],
+            url(42): ["ci:" + "b1" * 20, "ci:" + "b2" * 20],
+        }
+    )
     message = f"{url(41)}: red CI after 3 rounds, needs you"
     assert h.run() == 0, h.out
     assert [send[4] for send in h.sends()] == ["s-42"]
@@ -1469,8 +1685,9 @@ def test_the_ci_round_cap_follows_the_setting(h):
 
 
 def test_an_existing_worktree_is_used_and_a_live_session_needs_none(h):
-    path = h.add_repo(prs=[pr_node(9, branch="feat/other", threads=[("t9", False)]),
-                           pr_node(10, threads=[("t10", False)])])
+    path = h.add_repo(
+        prs=[pr_node(9, branch="feat/other", threads=[("t9", False)]), pr_node(10, threads=[("t10", False)])]
+    )
     h.fake.sessions["work"] = [session("s-10", "pr-widgets-10")]
     existing = h.worktree_with(path, "feat/other")
     assert h.run() == 0, h.out
@@ -1516,8 +1733,12 @@ def test_a_local_branch_behind_origin_is_fast_forwarded_before_the_session_opens
 
 @pytest.mark.parametrize(("label", "reason"), [("fetch", "fetch-boom"), ("diverged", None), ("add", "add-boom")])
 def test_a_failed_fetch_a_diverged_branch_or_a_failed_worktree_add_fails_only_that_pr(h, label, reason):
-    h.add_repo(prs=[pr_node(1, branch="feat/bad", threads=[("t1", False)]),
-                    pr_node(2, branch="feat/good", threads=[("t2", False)])])
+    h.add_repo(
+        prs=[
+            pr_node(1, branch="feat/bad", threads=[("t1", False)]),
+            pr_node(2, branch="feat/good", threads=[("t2", False)]),
+        ]
+    )
     if label == "fetch":
         h.fake.fetch_fail["feat/bad"] = "fetch-boom"
     elif label == "diverged":
@@ -1539,7 +1760,9 @@ def test_a_failed_fetch_a_diverged_branch_or_a_failed_worktree_add_fails_only_th
 def test_a_fork_pr_is_fetched_from_the_remote_naming_its_head_repo_and_its_worktree_is_built_from_it(h):
     path = h.add_repo(prs=[pr_node(1, fork="me/widgets", threads=[("t1", False)])])
     h.fake.extra_remotes[str(path)] = {
-        "upstream": "git@github.com:someone/widgets.git", "fork": "git@github.com:me/widgets.git"}
+        "upstream": "git@github.com:someone/widgets.git",
+        "fork": "git@github.com:me/widgets.git",
+    }
     assert h.run() == 0, h.out
     fetches = h.git_commands("fetch")
     assert len(fetches) == 1
@@ -1607,8 +1830,9 @@ def test_a_fork_remote_listed_with_a_partial_clone_filter_still_names_the_head_r
 
 
 def test_a_fork_pr_whose_head_repo_matches_no_remote_fails_only_that_pr(h):
-    path = h.add_repo(prs=[pr_node(1, fork="ghost/widgets", threads=[("t1", False)]),
-                           pr_node(2, threads=[("t2", False)])])
+    path = h.add_repo(
+        prs=[pr_node(1, fork="ghost/widgets", threads=[("t1", False)]), pr_node(2, threads=[("t2", False)])]
+    )
     h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
     assert h.run() == 1, h.out
     bad, good = pr_url(WIDGETS, 1), pr_url(WIDGETS, 2)
@@ -1621,16 +1845,25 @@ def test_a_fork_pr_whose_head_repo_matches_no_remote_fails_only_that_pr(h):
     assert bad not in h.inbox()
 
 
-@pytest.mark.parametrize(("label", "reason", "second_repo"), [
-    ("origin ref missing", None, False), ("update-ref fails", "update-boom", False),
-    ("worktree list fails", "list-boom", True)])
+@pytest.mark.parametrize(
+    ("label", "reason", "second_repo"),
+    [
+        ("origin ref missing", None, False),
+        ("update-ref fails", "update-boom", False),
+        ("worktree list fails", "list-boom", True),
+    ],
+)
 def test_a_missing_origin_ref_a_failed_update_ref_or_a_failed_worktree_list_fails_only_that_pr(
-        h, label, reason, second_repo):
+    h, label, reason, second_repo
+):
     bad_node = pr_node(1, branch="feat/bad", threads=[("t1", False)])
     if second_repo:
         path = h.add_repo(prs=[bad_node])
-        h.add_repo("acme/gadgets", account="acct-two",
-                   prs=[pr_node(2, "acme/gadgets", branch="feat/good", threads=[("t2", False)])])
+        h.add_repo(
+            "acme/gadgets",
+            account="acct-two",
+            prs=[pr_node(2, "acme/gadgets", branch="feat/good", threads=[("t2", False)])],
+        )
         h.fake.worktree_list_fail[str(path)] = "list-boom"
         good, title = pr_url("acme/gadgets", 2), "pr-gadgets-2"
     else:
@@ -1655,11 +1888,13 @@ def test_a_missing_origin_ref_a_failed_update_ref_or_a_failed_worktree_list_fail
 
 PATH_CASES = [
     ("live session at the path", lambda at: [session("s-path", "other", path=at)], "s-path"),
-    ("titled session beats the path",
-     lambda at: [session("s-path", "other", path=at), session("s-title", "pr-widgets-1")], "s-title"),
+    (
+        "titled session beats the path",
+        lambda at: [session("s-path", "other", path=at), session("s-title", "pr-widgets-1")],
+        "s-title",
+    ),
     ("trashed session at the path", lambda at: [session("s-path", "other", "trashed", path=at)], None),
-    ("session of another profile at the path",
-     lambda at: [session("s-path", "other", profile="p2", path=at)], None),
+    ("session of another profile at the path", lambda at: [session("s-path", "other", profile="p2", path=at)], None),
     ("live session at another path", lambda at: [session("s-path", "other", path=at / "elsewhere")], None),
     ("live session without a path", lambda at: [session("s-path", "other")], None),
 ]
@@ -1722,8 +1957,12 @@ def test_the_launch_cap_follows_the_setting(h):
 
 def two_profiles(h):
     h.add_repo(WIDGETS, profile="alpha", prs=[asks(1), ready_pr(2, title="Add cache")])
-    h.add_repo("acme/gadgets", account="acct-two", profile="beta",
-               prs=[ready_pr(4, "acme/gadgets", title="Fix gadget"), ready_pr(5, "acme/gadgets", title="Fix knob")])
+    h.add_repo(
+        "acme/gadgets",
+        account="acct-two",
+        profile="beta",
+        prs=[ready_pr(4, "acme/gadgets", title="Fix gadget"), ready_pr(5, "acme/gadgets", title="Fix knob")],
+    )
 
 
 def flat_lower(text):
@@ -1814,7 +2053,9 @@ def test_per_profile_mode_sends_each_profiles_messages_to_its_own_inbox_session(
     two_profiles(h)
     assert h.run() == 0, h.out
     assert sorted((launch.title, launch.profile) for launch in h.inbox_adds()) == [
-        ("pr-sweep-alpha", "alpha"), ("pr-sweep-beta", "beta")]
+        ("pr-sweep-alpha", "alpha"),
+        ("pr-sweep-beta", "beta"),
+    ]
     alpha, beta = h.inbox("alpha"), h.inbox("beta")
     assert pr_url(WIDGETS, 1) in alpha
     assert pr_url(WIDGETS, 2) + " " in alpha
@@ -1828,11 +2069,11 @@ def test_per_profile_mode_sends_each_profiles_messages_to_its_own_inbox_session(
 def test_per_profile_mode_gives_each_profile_one_message_on_its_live_inbox_created_only_when_due(h):
     h.inbox_mode = "per_profile"
     h.add_repo(prs=[asks(1), ready_pr(2, title="Add cache"), asks(3)])
-    h.add_repo("acme/gadgets", account="acct-two", profile="p2",
-               prs=[ready_pr(4, "acme/gadgets", title="Fix gadget")])
+    h.add_repo("acme/gadgets", account="acct-two", profile="p2", prs=[ready_pr(4, "acme/gadgets", title="Fix gadget")])
     h.add_repo("acme/quiet", account="acct-three", profile="p3", prs=[])
     h.fake.sessions["work"] = [
-        session("s-1", "pr-widgets-1"), session("s-3", "pr-widgets-3"),
+        session("s-1", "pr-widgets-1"),
+        session("s-3", "pr-widgets-3"),
         session("s-old", "pr-sweep-work", created="2026-12-13T08:00:00Z"),
         session("s-new", "pr-sweep-work", created="2026-12-15T08:00:00Z"),
         session("s-trashed", "pr-sweep-work", "trashed", created="2026-12-16T08:00:00Z"),
@@ -1893,8 +2134,12 @@ def test_lines_that_could_not_be_delivered_stay_queued_for_the_next_run(h):
 
 def test_queued_lines_of_two_profiles_go_out_together_in_overall_mode(h):
     two_profiles(h)
-    h.write_state({"lines:alpha": ["https://example.invalid/pull/7: kept alpha"],
-                   "lines:beta": ["https://example.invalid/pull/8: kept beta"]})
+    h.write_state(
+        {
+            "lines:alpha": ["https://example.invalid/pull/7: kept alpha"],
+            "lines:beta": ["https://example.invalid/pull/8: kept beta"],
+        }
+    )
     with_inbox(h)
     assert h.run() == 0, h.out
     assert len(h.inbox_sends()) == 1
@@ -1932,8 +2177,9 @@ def test_ready_list_steps_per_host(h):
 
 def test_an_ado_pr_gets_no_squash_unless_its_merge_strategy_policy_allows_it(h):
     numbers = (601, 602, 603, 604)
-    h.add_ledger(prs=[ado_pr(number, creator=ME_LEDGER, reviewers=[reviewer("rev@ledger.example", 10)])
-                      for number in numbers])
+    h.add_ledger(
+        prs=[ado_pr(number, creator=ME_LEDGER, reviewers=[reviewer("rev@ledger.example", 10)]) for number in numbers]
+    )
     strategy = lambda **settings: [policy("Require a merge strategy", "approved", settings=settings)]
     h.fake.az_policies[601] = strategy(allowSquash=False)
     h.fake.az_policies[602] = strategy(allowRebase=True)
@@ -2031,26 +2277,42 @@ def test_the_default_prompts_name_no_skill_and_no_person(h, kind):
 
 def github_host():
     return SimpleNamespace(
-        label="github", name="acme/revs", repo="revs", head=head_of, azure=False,
+        label="github",
+        name="acme/revs",
+        repo="revs",
+        head=head_of,
+        azure=False,
         add=lambda h, numbers, **kw: h.add_repo(
-            "acme/revs", review_prs=[review_node(n) for n in numbers], review_only=True, **kw),
-        url=lambda n: pr_url("acme/revs", n))
+            "acme/revs", review_prs=[review_node(n) for n in numbers], review_only=True, **kw
+        ),
+        url=lambda n: pr_url("acme/revs", n),
+    )
 
 
 def shop_host():
     return SimpleNamespace(
-        label="azure devops with azure dirs", name=SHOP_NAME, repo=SHOP_REPO, head=ado_sha, azure=True,
-        add=lambda h, numbers, **kw: h.add_shop(
-            review_prs=[ado_review(n) for n in numbers], review_only=True, **kw),
-        url=shop_url)
+        label="azure devops with azure dirs",
+        name=SHOP_NAME,
+        repo=SHOP_REPO,
+        head=ado_sha,
+        azure=True,
+        add=lambda h, numbers, **kw: h.add_shop(review_prs=[ado_review(n) for n in numbers], review_only=True, **kw),
+        url=shop_url,
+    )
 
 
 def ledger_host():
     return SimpleNamespace(
-        label="azure devops", name=LEDGER_NAME, repo=LEDGER_REPO, head=ado_sha, azure=False,
+        label="azure devops",
+        name=LEDGER_NAME,
+        repo=LEDGER_REPO,
+        head=ado_sha,
+        azure=False,
         add=lambda h, numbers, **kw: h.add_ledger(
-            review_prs=[ado_review(n, creator="dev-x@ledger.example") for n in numbers], review_only=True, **kw),
-        url=ledger_url)
+            review_prs=[ado_review(n, creator="dev-x@ledger.example") for n in numbers], review_only=True, **kw
+        ),
+        url=ledger_url,
+    )
 
 
 REVIEW_HOSTS = [github_host, shop_host, ledger_host]
@@ -2070,11 +2332,13 @@ def two_hosts(request):
 def test_a_repo_with_due_prs_gets_one_session_at_its_checkout_listing_each_in_order(h, host):
     path = host.add(h, [1, 2, 3, 4], profile="rev")
     url, title = host.url, f"review-{host.repo}"
-    h.write_state({
-        f"review:{url(2)}": [OLD_HEAD],
-        f"review-wait:{url(3)}": [host.head(3)],
-        f"review:{url(4)}": [host.head(4)],
-    })
+    h.write_state(
+        {
+            f"review:{url(2)}": [OLD_HEAD],
+            f"review-wait:{url(3)}": [host.head(3)],
+            f"review:{url(4)}": [host.head(4)],
+        }
+    )
     assert h.run() == 0, h.out
     assert placed(h.adds()) == [(str(path), title, "rev")]
     assert h.adds()[0].kickoff == h.kickoffs / f"{title}.md"
@@ -2105,8 +2369,11 @@ LIVE_CASES = [
     ("launch title", lambda path, link: session("s-rev", "review-revs", path=path), True),
     ("renamed by the review session", lambda path, link: session("s-rev", "review 1 2", path=path), True),
     ("symlinked checkout path", lambda path, link: session("s-rev", "review-revs", path=link), True),
-    ("session at the PR worktree", lambda path, link: session(
-        "s-rev", "review 1", path=f"{path}-worktrees/feat-pr-1"), False),
+    (
+        "session at the PR worktree",
+        lambda path, link: session("s-rev", "review 1", path=f"{path}-worktrees/feat-pr-1"),
+        False,
+    ),
     ("another title at the checkout", lambda path, link: session("s-work", "fix-thing", path=path), False),
     ("title only starts with review", lambda path, link: session("s-work", "reviewing things", path=path), False),
     ("another profile", lambda path, link: session("s-rev", "review-revs", profile="other", path=path), False),
@@ -2129,11 +2396,14 @@ def test_only_a_review_session_at_the_repo_checkout_counts_as_live(h, label, mak
         assert [(launch.path, launch.title) for launch in h.adds()] == [(str(path), "review-revs")]
 
 
-@pytest.mark.parametrize(("label", "title", "sent"), [
-    ("launch title", "review-widgets", False),
-    ("renamed by the review session", "review 4", False),
-    ("another title at the checkout", "fix-thing", True),
-])
+@pytest.mark.parametrize(
+    ("label", "title", "sent"),
+    [
+        ("launch title", "review-widgets", False),
+        ("renamed by the review session", "review 4", False),
+        ("another title at the checkout", "fix-thing", True),
+    ],
+)
 def test_the_receive_pass_never_sends_into_a_review_session_at_a_checkout_on_my_pr_branch(h, label, title, sent):
     path = h.add_repo(prs=[asks(1)], review_prs=[])
     h.fake.worktrees[str(path)] = f"worktree {path}\nHEAD {'0' * 40}\nbranch refs/heads/feat/pr-1\n\n"
@@ -2215,12 +2485,26 @@ def test_an_ado_repo_is_held_by_a_live_review_session_the_same_way(h):
 
 GITHUB_HEAD_CASES = [
     ("offered head", lambda: dict(saved=[head_of(1)], reviews=()), False),
-    ("my latest review is on the head", lambda: dict(saved=[OLD_HEAD], reviews=[(ACCOUNT, "COMMENTED", head_of(1))]), False),
-    ("my latest review is on the head, the saved head is missing",
-     lambda: dict(saved=None, reviews=[(ACCOUNT, "COMMENTED", head_of(1))]), False),
-    ("my earlier review is on the head, my latest is not",
-     lambda: dict(saved=None, reviews=[(ACCOUNT, "COMMENTED", head_of(1)), (ACCOUNT, "COMMENTED", OLD_HEAD)]), True),
-    ("my latest review is old, offered head current", lambda: dict(saved=[head_of(1)], reviews=[(ACCOUNT, "COMMENTED", OLD_HEAD)]), False),
+    (
+        "my latest review is on the head",
+        lambda: dict(saved=[OLD_HEAD], reviews=[(ACCOUNT, "COMMENTED", head_of(1))]),
+        False,
+    ),
+    (
+        "my latest review is on the head, the saved head is missing",
+        lambda: dict(saved=None, reviews=[(ACCOUNT, "COMMENTED", head_of(1))]),
+        False,
+    ),
+    (
+        "my earlier review is on the head, my latest is not",
+        lambda: dict(saved=None, reviews=[(ACCOUNT, "COMMENTED", head_of(1)), (ACCOUNT, "COMMENTED", OLD_HEAD)]),
+        True,
+    ),
+    (
+        "my latest review is old, offered head current",
+        lambda: dict(saved=[head_of(1)], reviews=[(ACCOUNT, "COMMENTED", OLD_HEAD)]),
+        False,
+    ),
     ("moved past both", lambda: dict(saved=[OLD_HEAD], reviews=[(ACCOUNT, "COMMENTED", OLD_HEAD)]), True),
     ("someone else reviewed the head", lambda: dict(saved=None, reviews=[("rev-a", "COMMENTED", head_of(1))]), True),
     ("no review and no saved head", lambda: dict(saved=None, reviews=()), True),
@@ -2228,7 +2512,9 @@ GITHUB_HEAD_CASES = [
 
 
 @pytest.mark.parametrize(("label", "make", "offered"), GITHUB_HEAD_CASES, ids=[case[0] for case in GITHUB_HEAD_CASES])
-def test_a_github_pr_is_batched_again_only_when_its_head_moved_past_the_offered_and_my_reviewed_head(h, label, make, offered):
+def test_a_github_pr_is_batched_again_only_when_its_head_moved_past_the_offered_and_my_reviewed_head(
+    h, label, make, offered
+):
     case = make()
     h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, reviews=case["reviews"])])
     url = pr_url("acme/revs", 1)
@@ -2245,8 +2531,11 @@ def test_a_github_pr_is_batched_again_only_when_its_head_moved_past_the_offered_
         assert h.inbox() == ""
 
 
-@pytest.mark.parametrize(("saved", "offered"), [([ado_sha(1)], False), ([OLD_HEAD], True), (None, True)],
-                         ids=["offered head", "moved past the offered head", "never offered"])
+@pytest.mark.parametrize(
+    ("saved", "offered"),
+    [([ado_sha(1)], False), ([OLD_HEAD], True), (None, True)],
+    ids=["offered head", "moved past the offered head", "never offered"],
+)
 def test_an_azure_devops_pr_is_batched_again_only_when_its_head_differs_from_the_last_head_seen(h, saved, offered):
     h.add_shop(review_only=True, review_prs=[ado_review(1, reviewers=[reviewer(ME_SHOP, 0)])])
     if saved:
@@ -2263,9 +2552,15 @@ def test_an_azure_devops_pr_is_batched_again_only_when_its_head_differs_from_the
 
 @pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
 def test_a_repo_with_no_due_pr_never_lists_aoe_sessions_and_launches_nothing(h, dry):
-    h.add_repo("acme/revs", review_only=True, review_prs=[
-        review_node(1, draft=True), review_node(2),
-        review_node(3, reviews=[(ACCOUNT, "COMMENTED", head_of(3))])])
+    h.add_repo(
+        "acme/revs",
+        review_only=True,
+        review_prs=[
+            review_node(1, draft=True),
+            review_node(2),
+            review_node(3, reviews=[(ACCOUNT, "COMMENTED", head_of(3))]),
+        ],
+    )
     h.add_repo("acme/drafts", review_only=True, review_prs=[review_node(1, "acme/drafts", draft=True)])
     h.write_state({f"review:{pr_url('acme/revs', 2)}": [head_of(2)]})
     assert h.run(dry=dry) == 0, h.out
@@ -2294,7 +2589,8 @@ def test_a_repo_batch_is_one_launch_after_the_receive_launches_and_a_capped_repo
     assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(1, 5)] + ["review-revs"]
     assert h.lines_with("defer") == ["defer acme/more: launch cap"]
     assert sorted(key for key in h.snapshot() if key.startswith("review:")) == sorted(
-        f"review:{url(number)}" for number in (1, 2))
+        f"review:{url(number)}" for number in (1, 2)
+    )
     assert "acme/more" not in json.dumps(h.snapshot())
     sent = h.inbox()
     for number in (1, 2):
@@ -2304,7 +2600,8 @@ def test_a_repo_batch_is_one_launch_after_the_receive_launches_and_a_capped_repo
     assert titles(h.adds())[5:] == ["review-more"]
     assert h.lines_with("defer") == []
     assert sorted(key for key in h.snapshot() if key.startswith("review:")) == sorted(
-        f"review:{url(number, repo)}" for repo in ("acme/revs", "acme/more") for number in (1, 2))
+        f"review:{url(number, repo)}" for repo in ("acme/revs", "acme/more") for number in (1, 2)
+    )
 
 
 @pytest.mark.parametrize("outcome", ["retried", "session left behind"])
@@ -2332,13 +2629,15 @@ def test_a_failed_launch_saves_nothing_for_the_batch_and_is_retried_or_waits_on_
         assert len(h.adds()) == 1
         for number in (1, 2):
             assert h.snapshot()[f"review-wait:{two_hosts.url(number)}"] == [two_hosts.head(number)]
-            assert f"- {two_hosts.url(number)}: waits for the live review session of {two_hosts.name}" in h.inbox().splitlines()
+            assert (
+                f"- {two_hosts.url(number)}: waits for the live review session of {two_hosts.name}"
+                in h.inbox().splitlines()
+            )
 
 
 @pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
 def test_a_fork_pr_with_no_remote_in_the_checkout_goes_in_the_batch(h, dry):
-    path = h.add_repo("acme/revs", review_only=True,
-                      review_prs=[review_node(1, fork="stranger/revs"), review_node(2)])
+    path = h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, fork="stranger/revs"), review_node(2)])
     urls = [pr_url("acme/revs", number) for number in (1, 2)]
     assert h.run(dry=dry) == 0, h.out
     assert h.lines_with(" skip:") == []

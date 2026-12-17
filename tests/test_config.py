@@ -68,10 +68,14 @@ def test_settings_without_repos_report_no_repos_configured():
         (ADO_ORIGIN, "Shop/storefront", "ado", "Shop/storefront", "https://dev.azure.com/example-org", "Shop"),
     ],
 )
-def test_load_derives_remote_fields_and_expands_home(tmp_path, monkeypatch, origins, origin, repo, host, name, org_url, project):
+def test_load_derives_remote_fields_and_expands_home(
+    tmp_path, monkeypatch, origins, origin, repo, host, name, org_url, project
+):
     monkeypatch.setenv("HOME", str(tmp_path))
     checkout(tmp_path, "src/code", origins, origin)
-    settings = {"repos": [{**item("~/src/code", repo), "azure_config_dir": "~/.azure-x", "azure_extension_dir": "~/.azure-ext"}]}
+    settings = {
+        "repos": [{**item("~/src/code", repo), "azure_config_dir": "~/.azure-x", "azure_extension_dir": "~/.azure-ext"}]
+    }
 
     cfg = config.load(settings)
 
@@ -93,12 +97,16 @@ def test_load_derives_remote_fields_and_expands_home(tmp_path, monkeypatch, orig
         (lambda bad, _root, _origins: bad.pop("profile"), set(), "missing profile"),
         (lambda bad, root, _origins: bad.update(path=str(root / "absent")), {"work"}, "no git checkout"),
         (
-            lambda bad, root, origins: bad.update(path=checkout(root, "elsewhere", origins, "git@gitlab.com:acme/widgets.git")),
+            lambda bad, root, origins: bad.update(
+                path=checkout(root, "elsewhere", origins, "git@gitlab.com:acme/widgets.git")
+            ),
             {"work"},
             "origin is not GitHub or Azure DevOps",
         ),
         (
-            lambda bad, root, origins: bad.update(path=checkout(root, "other", origins, "git@github.com:acme/gadgets.git")),
+            lambda bad, root, origins: bad.update(
+                path=checkout(root, "other", origins, "git@github.com:acme/gadgets.git")
+            ),
             {"work"},
             "origin names acme/gadgets",
         ),

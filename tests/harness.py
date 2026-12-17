@@ -73,9 +73,22 @@ def author_of(login):
     return {"login": str(login), "__typename": "Bot" if isinstance(login, Bot) else "User"}
 
 
-def pr_node(number, repo=WIDGETS, *, draft=False, decision=None, branch=None, committed=HEAD_DATE,
-            rollup=None, threads=(), comments=(), reviews=(), title="Rename widget", mergeable="MERGEABLE",
-            fork=None):
+def pr_node(
+    number,
+    repo=WIDGETS,
+    *,
+    draft=False,
+    decision=None,
+    branch=None,
+    committed=HEAD_DATE,
+    rollup=None,
+    threads=(),
+    comments=(),
+    reviews=(),
+    title="Rename widget",
+    mergeable="MERGEABLE",
+    fork=None,
+):
     return {
         "url": pr_url(repo, number),
         "number": number,
@@ -87,18 +100,30 @@ def pr_node(number, repo=WIDGETS, *, draft=False, decision=None, branch=None, co
         "headRefName": branch or f"feat/pr-{number}",
         "isCrossRepository": fork is not None,
         "headRepository": {"nameWithOwner": fork or repo},
-        "commits": {"nodes": [{"commit": {
-            "committedDate": committed,
-            "statusCheckRollup": None if rollup is None else {"state": rollup},
-        }}]},
-        "reviewThreads": {"pageInfo": {"hasNextPage": False},
-                          "nodes": [{"id": i, "isResolved": r} for i, r in threads]},
-        "comments": {"pageInfo": {"hasPreviousPage": False},
-                     "nodes": [{"id": i, "author": author_of(a), "body": b, "createdAt": t}
-                               for i, a, b, t in comments]},
-        "reviews": {"pageInfo": {"hasPreviousPage": False},
-                    "nodes": [{"id": i, "author": author_of(a), "state": s, "body": b,
-                               "createdAt": t} for i, a, s, b, t in reviews]},
+        "commits": {
+            "nodes": [
+                {
+                    "commit": {
+                        "committedDate": committed,
+                        "statusCheckRollup": None if rollup is None else {"state": rollup},
+                    }
+                }
+            ]
+        },
+        "reviewThreads": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [{"id": i, "isResolved": r} for i, r in threads],
+        },
+        "comments": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [{"id": i, "author": author_of(a), "body": b, "createdAt": t} for i, a, b, t in comments],
+        },
+        "reviews": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [
+                {"id": i, "author": author_of(a), "state": s, "body": b, "createdAt": t} for i, a, s, b, t in reviews
+            ],
+        },
     }
 
 
@@ -112,9 +137,13 @@ def review_node(number, repo="acme/revs", *, draft=False, author="rev-a", review
         "isCrossRepository": fork is not None,
         "headRepository": {"nameWithOwner": fork or repo},
         "author": author_of(author),
-        "reviews": {"pageInfo": {"hasPreviousPage": False},
-                    "nodes": [{"author": author_of(who), "state": state,
-                               "commit": None if oid is None else {"oid": oid}} for who, state, oid in reviews]},
+        "reviews": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [
+                {"author": author_of(who), "state": state, "commit": None if oid is None else {"oid": oid}}
+                for who, state, oid in reviews
+            ],
+        },
     }
 
 
@@ -123,8 +152,7 @@ def ready_pr(number, repo=WIDGETS, **kwargs):
 
 
 def search_answer(nodes, more=False):
-    return {"data": {"search": {"issueCount": len(nodes), "pageInfo": {"hasNextPage": more},
-                                "nodes": list(nodes)}}}
+    return {"data": {"search": {"issueCount": len(nodes), "pageInfo": {"hasNextPage": more}, "nodes": list(nodes)}}}
 
 
 def session(sid, title, state="live", profile="work", created="2026-12-14T08:00:00Z", path=None):
@@ -148,7 +176,8 @@ def comment_on(number, text="please rename the widget"):
 
 def ids_of(node):
     ids = [item["id"] for item in node["reviewThreads"]["nodes"]] + [
-        item["id"] for kind in ("comments", "reviews") for item in node[kind]["nodes"]]
+        item["id"] for kind in ("comments", "reviews") for item in node[kind]["nodes"]
+    ]
     if node["mergeable"] == "CONFLICTING":
         ids.append("conflict:" + node["headRefOid"])
     return ids
@@ -186,8 +215,18 @@ def reviewer(unique, vote):
     return {**person(unique), "vote": vote}
 
 
-def ado_pr(number, *, draft=False, title="Rename widget", branch=None, merge="succeeded",
-           reviewers=(), generation=0, creator=ME_SHOP, fork=False):
+def ado_pr(
+    number,
+    *,
+    draft=False,
+    title="Rename widget",
+    branch=None,
+    merge="succeeded",
+    reviewers=(),
+    generation=0,
+    creator=ME_SHOP,
+    fork=False,
+):
     return {
         **({"forkSource": {"repository": {"name": f"fork-of-{SHOP_REPO}"}}} if fork else {}),
         "pullRequestId": number,
@@ -224,9 +263,15 @@ def threads_answer(*threads):
 
 
 def policy(kind, status, enabled=True, deleted=False, settings=None):
-    return {"status": status, "configuration": {
-        "isEnabled": enabled, "isDeleted": deleted, "type": {"displayName": kind},
-        "settings": settings or {}}}
+    return {
+        "status": status,
+        "configuration": {
+            "isEnabled": enabled,
+            "isDeleted": deleted,
+            "type": {"displayName": kind},
+            "settings": settings or {},
+        },
+    }
 
 
 REV_A = person("rev-a@shop.example", "Rev A")
@@ -436,11 +481,15 @@ class Fake:
         if verb == "remote" and repo in self.remote_fail:
             return done(1, "", self.remote_fail[repo])
         if verb == "remote":
-            urls = {name: url for name, url in
-                    {"origin": self.remotes.get(repo), **self.extra_remotes.get(repo, {})}.items() if url}
+            urls = {
+                name: url
+                for name, url in {"origin": self.remotes.get(repo), **self.extra_remotes.get(repo, {})}.items()
+                if url
+            }
             if rest[1:] in (["-v"], ["--verbose"]):
-                return done(0, "".join(
-                    f"{n}\t{u} (fetch){self.fetch_filter}\n{n}\t{u} (push)\n" for n, u in urls.items()))
+                return done(
+                    0, "".join(f"{n}\t{u} (fetch){self.fetch_filter}\n{n}\t{u} (push)\n" for n, u in urls.items())
+                )
             if rest[1:] == []:
                 return done(0, "".join(f"{n}\n" for n in urls))
             if rest[1:2] == ["get-url"] and len(rest) == 3:
@@ -470,7 +519,7 @@ class Fake:
             for flag in ("-b", "-B"):
                 if flag in args:
                     made = args[args.index(flag) + 1]
-                    del args[args.index(flag):args.index(flag) + 2]
+                    del args[args.index(flag) : args.index(flag) + 2]
             names = [part for part in args if not part.startswith("-")]
             path = names[0]
             branch = made or names[1]
@@ -478,7 +527,8 @@ class Fake:
                 return done(128, "", self.add_fail[branch])
             Path(path).mkdir(parents=True, exist_ok=True)
             self.worktrees[repo] = self.worktrees.get(repo, main) + (
-                f"worktree {path}\nHEAD {'0' * 40}\nbranch refs/heads/{branch}\n\n")
+                f"worktree {path}\nHEAD {'0' * 40}\nbranch refs/heads/{branch}\n\n"
+            )
             self.branch_at[path] = branch
             if self.branch_state.get(branch, "none") == "none":
                 self.branch_state[branch] = "equal"
@@ -529,16 +579,25 @@ class Harness:
         self.inbox_profile = "default"
         self.config_lines = []
         self.partial_profiles = set()
-        self.extra = {"receive_prompt": RECEIVE_PROMPT, "review_prompt": REVIEW_PROMPT,
-                      "ignore_logins": list(IGNORE_LOGINS)}
+        self.extra = {
+            "receive_prompt": RECEIVE_PROMPT,
+            "review_prompt": REVIEW_PROMPT,
+            "ignore_logins": list(IGNORE_LOGINS),
+        }
         self.result = None
         self.lines = []
         self.out = ""
 
     def config(self, dry_run=False):
         return Config(
-            repos=list(self.repos), lines=list(self.config_lines), partial_profiles=set(self.partial_profiles),
-            dry_run=dry_run, inbox_mode=self.inbox_mode, inbox_profile=self.inbox_profile, gh_path=GH, **self.extra,
+            repos=list(self.repos),
+            lines=list(self.config_lines),
+            partial_profiles=set(self.partial_profiles),
+            dry_run=dry_run,
+            inbox_mode=self.inbox_mode,
+            inbox_profile=self.inbox_profile,
+            gh_path=GH,
+            **self.extra,
         )
 
     def checkout(self, where, remote):
@@ -547,33 +606,72 @@ class Harness:
         self.fake.remotes[str(where)] = remote
         return where
 
-    def add_repo(self, name=WIDGETS, account=ACCOUNT, profile="work", prs=(), where=None, review_prs=None,
-                 review_only=False, merge_command=""):
+    def add_repo(
+        self,
+        name=WIDGETS,
+        account=ACCOUNT,
+        profile="work",
+        prs=(),
+        where=None,
+        review_prs=None,
+        review_only=False,
+        merge_command="",
+    ):
         path = where or self.checkouts / name.split("/")[1]
         self.checkout(path, f"git@github.com:{name}.git")
-        self.repos.append(Repo(
-            repo=name, path=path, profile=profile, gh_account=account, sweep=not review_only,
-            review=review_only or review_prs is not None, merge_command=merge_command, host="github", name=name,
-        ))
+        self.repos.append(
+            Repo(
+                repo=name,
+                path=path,
+                profile=profile,
+                gh_account=account,
+                sweep=not review_only,
+                review=review_only or review_prs is not None,
+                merge_command=merge_command,
+                host="github",
+                name=name,
+            )
+        )
         self.fake.tokens[account] = f"tok-{account}"
         self.fake.search[name] = search_answer(prs)
         if review_prs is not None:
             self.fake.review_search[name] = (
-                review_prs if isinstance(review_prs, (str, dict)) else search_answer(review_prs))
+                review_prs if isinstance(review_prs, (str, dict)) else search_answer(review_prs)
+            )
         return path
 
-    def add_ado(self, org, project, repo, prs=(), profile="work", account=ACCOUNT, review_prs=None,
-                review_only=False, azure=False, merge_command=""):
-        path = self.checkout(
-            self.checkouts / repo, f"git@ssh.dev.azure.com:v3/{org}/{quote(project)}/{repo}")
+    def add_ado(
+        self,
+        org,
+        project,
+        repo,
+        prs=(),
+        profile="work",
+        account=ACCOUNT,
+        review_prs=None,
+        review_only=False,
+        azure=False,
+        merge_command="",
+    ):
+        path = self.checkout(self.checkouts / repo, f"git@ssh.dev.azure.com:v3/{org}/{quote(project)}/{repo}")
         name = f"{project}/{repo}"
-        self.repos.append(Repo(
-            repo=name, path=path, profile=profile, gh_account=account, sweep=not review_only,
-            review=review_only or review_prs is not None, merge_command=merge_command,
-            azure_config_dir=str(self.az_dir) if azure else "",
-            azure_extension_dir=str(self.az_extensions) if azure else "",
-            host="ado", name=name, org_url=f"https://dev.azure.com/{quote(org)}", project=project,
-        ))
+        self.repos.append(
+            Repo(
+                repo=name,
+                path=path,
+                profile=profile,
+                gh_account=account,
+                sweep=not review_only,
+                review=review_only or review_prs is not None,
+                merge_command=merge_command,
+                azure_config_dir=str(self.az_dir) if azure else "",
+                azure_extension_dir=str(self.az_extensions) if azure else "",
+                host="ado",
+                name=name,
+                org_url=f"https://dev.azure.com/{quote(org)}",
+                project=project,
+            )
+        )
         self.fake.az_prs[repo] = list(prs)
         if review_prs is not None:
             self.fake.az_review_prs[repo] = review_prs if isinstance(review_prs, (str, dict)) else list(review_prs)
@@ -625,8 +723,9 @@ class Harness:
         return [launch for launch in self.fake.launch_log if not self.is_inbox(launch.title)]
 
     def inbox_adds(self, title=None):
-        return [launch for launch in self.fake.launch_log
-                if self.is_inbox(launch.title) and title in (None, launch.title)]
+        return [
+            launch for launch in self.fake.launch_log if self.is_inbox(launch.title) and title in (None, launch.title)
+        ]
 
     def sends(self):
         titles = self.fake.titles()
@@ -634,8 +733,13 @@ class Harness:
 
     def inbox_sends(self, title=None):
         titles = self.fake.titles()
-        return self.commands(lambda cmd: cmd[:2] == ["aoe", "send"] and self.is_inbox(titles.get(cmd[4], ""))
-                             and title in (None, titles.get(cmd[4])))
+        return self.commands(
+            lambda cmd: (
+                cmd[:2] == ["aoe", "send"]
+                and self.is_inbox(titles.get(cmd[4], ""))
+                and title in (None, titles.get(cmd[4]))
+            )
+        )
 
     def inbox(self, profile=None):
         title = "pr-sweep" if profile is None else f"pr-sweep-{profile}"
@@ -648,8 +752,9 @@ class Harness:
         return len(self.inbox_adds(title)) + len(self.inbox_sends(title))
 
     def merges(self):
-        return self.commands(lambda cmd: (cmd[0] in (GH, "gh") and "merge" in cmd[1:3])
-                             or cmd[:4] == ["az", "repos", "pr", "update"])
+        return self.commands(
+            lambda cmd: (cmd[0] in (GH, "gh") and "merge" in cmd[1:3]) or cmd[:4] == ["az", "repos", "pr", "update"]
+        )
 
     def launches(self):
         return self.adds() + self.sends()
@@ -661,19 +766,23 @@ class Harness:
         return [line for line in self.lines if line.startswith(url + " ")]
 
     def failure_lines(self, url):
-        return [line for line in self.route_lines(url)
-                if not line.split(" ", 1)[1].startswith(("receive", "send to", "wait:", "ready", "would"))]
+        return [
+            line
+            for line in self.route_lines(url)
+            if not line.split(" ", 1)[1].startswith(("receive", "send to", "wait:", "ready", "would"))
+        ]
 
     def lines_with(self, text):
         return [line for line in self.lines if text in line]
 
     def git_commands(self, *prefix):
-        return [cmd for cmd, _ in self.fake.git_calls if cmd[3:3 + len(prefix)] == list(prefix)]
+        return [cmd for cmd, _ in self.fake.git_calls if cmd[3 : 3 + len(prefix)] == list(prefix)]
 
     def worktree_with(self, path, branch):
         existing = self.tmp / f"wt-{branch.replace('/', '-')}"
         existing.mkdir(exist_ok=True)
         self.fake.worktrees[str(path)] = (
             f"worktree {path}\nHEAD {'0' * 40}\nbranch refs/heads/master\n\n"
-            f"worktree {existing}\nHEAD {'0' * 40}\nbranch refs/heads/{branch}\n\n")
+            f"worktree {existing}\nHEAD {'0' * 40}\nbranch refs/heads/{branch}\n\n"
+        )
         return existing

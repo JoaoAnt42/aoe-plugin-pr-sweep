@@ -31,8 +31,18 @@ def author_of(login, bot=False):
     return {"login": login, "__typename": "Bot" if bot else "User"}
 
 
-def pr_node(number, *, draft=False, decision=None, rollup=None, threads=(), comments=(), reviews=(),
-            mergeable="MERGEABLE", fork=None):
+def pr_node(
+    number,
+    *,
+    draft=False,
+    decision=None,
+    rollup=None,
+    threads=(),
+    comments=(),
+    reviews=(),
+    mergeable="MERGEABLE",
+    fork=None,
+):
     return {
         "url": pr_url(WIDGETS, number),
         "number": number,
@@ -44,18 +54,32 @@ def pr_node(number, *, draft=False, decision=None, rollup=None, threads=(), comm
         "headRefName": f"feat/pr-{number}",
         "isCrossRepository": fork is not None,
         "headRepository": {"nameWithOwner": fork or WIDGETS},
-        "commits": {"nodes": [{"commit": {
-            "committedDate": HEAD_DATE,
-            "statusCheckRollup": None if rollup is None else {"state": rollup},
-        }}]},
-        "reviewThreads": {"pageInfo": {"hasNextPage": False},
-                          "nodes": [{"id": i, "isResolved": r} for i, r in threads]},
-        "comments": {"pageInfo": {"hasPreviousPage": False},
-                     "nodes": [{"id": i, "author": author_of(a, bot), "body": b, "createdAt": AFTER}
-                               for i, a, bot, b in comments]},
-        "reviews": {"pageInfo": {"hasPreviousPage": False},
-                    "nodes": [{"id": i, "author": author_of(a), "state": s, "body": b, "createdAt": AFTER}
-                              for i, a, s, b in reviews]},
+        "commits": {
+            "nodes": [
+                {
+                    "commit": {
+                        "committedDate": HEAD_DATE,
+                        "statusCheckRollup": None if rollup is None else {"state": rollup},
+                    }
+                }
+            ]
+        },
+        "reviewThreads": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [{"id": i, "isResolved": r} for i, r in threads],
+        },
+        "comments": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [
+                {"id": i, "author": author_of(a, bot), "body": b, "createdAt": AFTER} for i, a, bot, b in comments
+            ],
+        },
+        "reviews": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [
+                {"id": i, "author": author_of(a), "state": s, "body": b, "createdAt": AFTER} for i, a, s, b in reviews
+            ],
+        },
     }
 
 
@@ -69,15 +93,18 @@ def review_node(number, *, draft=False, author="rev-a", bot=False, reviews=()):
         "isCrossRepository": False,
         "headRepository": {"nameWithOwner": WIDGETS},
         "author": author_of(author, bot),
-        "reviews": {"pageInfo": {"hasPreviousPage": False},
-                    "nodes": [{"author": author_of(who), "state": state,
-                               "commit": None if oid is None else {"oid": oid}} for who, state, oid in reviews]},
+        "reviews": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [
+                {"author": author_of(who), "state": state, "commit": None if oid is None else {"oid": oid}}
+                for who, state, oid in reviews
+            ],
+        },
     }
 
 
 def search_answer(nodes, more=False):
-    return {"data": {"search": {"issueCount": len(nodes), "pageInfo": {"hasNextPage": more},
-                                "nodes": list(nodes)}}}
+    return {"data": {"search": {"issueCount": len(nodes), "pageInfo": {"hasNextPage": more}, "nodes": list(nodes)}}}
 
 
 class FakeGh:
@@ -113,8 +140,9 @@ def gh(monkeypatch):
 
 @pytest.fixture
 def repo():
-    return Repo(repo=WIDGETS, path=Path("/work/widgets"), profile="work", gh_account=ACCOUNT,
-                host="github", name=WIDGETS)
+    return Repo(
+        repo=WIDGETS, path=Path("/work/widgets"), profile="work", gh_account=ACCOUNT, host="github", name=WIDGETS
+    )
 
 
 @pytest.mark.parametrize(("cfg", "gh_path"), [(Config(), "gh"), (Config(gh_path="/opt/gh"), "/opt/gh")])
@@ -138,12 +166,20 @@ def test_list_mine_uses_gh_path_and_the_account_token_without_ambient_tokens(gh,
 
 
 def test_list_mine_reads_the_node_into_a_pr(gh, repo):
-    gh.answer = search_answer([pr_node(
-        3, decision="CHANGES_REQUESTED", rollup="FAILURE", mergeable="CONFLICTING", fork="fork-user/widgets",
-        threads=[("t1", False), ("t2", True)],
-        comments=[("c1", "rev-a", False, "please rename"), ("c2", "linear", True, "synced")],
-        reviews=[("r1", "rev-a", "CHANGES_REQUESTED", "fix it")],
-    )])
+    gh.answer = search_answer(
+        [
+            pr_node(
+                3,
+                decision="CHANGES_REQUESTED",
+                rollup="FAILURE",
+                mergeable="CONFLICTING",
+                fork="fork-user/widgets",
+                threads=[("t1", False), ("t2", True)],
+                comments=[("c1", "rev-a", False, "please rename"), ("c2", "linear", True, "synced")],
+                reviews=[("r1", "rev-a", "CHANGES_REQUESTED", "fix it")],
+            )
+        ]
+    )
 
     prs, failures, _ = github.list_mine(repo, Config())
 
@@ -151,9 +187,18 @@ def test_list_mine_reads_the_node_into_a_pr(gh, repo):
     assert len(prs) == 1
     pr = prs[0]
     assert (pr.url, pr.number, pr.decision, pr.sha, pr.branch) == (
-        pr_url(WIDGETS, 3), 3, "CHANGES_REQUESTED", head_of(3), "feat/pr-3")
+        pr_url(WIDGETS, 3),
+        3,
+        "CHANGES_REQUESTED",
+        head_of(3),
+        "feat/pr-3",
+    )
     assert (pr.rollup, pr.title, pr.mergeable, pr.head_repo) == (
-        "FAILURE", "Rename widget", "CONFLICTING", "fork-user/widgets")
+        "FAILURE",
+        "Rename widget",
+        "CONFLICTING",
+        "fork-user/widgets",
+    )
     assert pr.committed == datetime(2026, 12, 10, 10, 0, tzinfo=UTC)
     assert pr.threads == ["t1"]
     after = datetime(2026, 12, 10, 11, 0, tzinfo=UTC)
