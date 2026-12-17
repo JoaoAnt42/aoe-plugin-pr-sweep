@@ -37,6 +37,14 @@ query($q: String!) {
       ... on PullRequest {
         url isDraft headRefOid
         author { login __typename }
+        reviewThreads(first: 100) {
+          pageInfo { hasNextPage }
+          nodes {
+            isResolved
+            first: comments(first: 1) { nodes { author { login } } }
+            last: comments(last: 1) { nodes { author { login } } }
+          }
+        }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
       }
     }
@@ -186,20 +194,40 @@ def reviewed_on_head(votes: list[tuple[str, str, str | None]], account: str, sha
     return bool(mine) and mine[-1] == sha
 
 
+def commenter(thread: Any, key: str) -> str | None:
+    nodes = typed(thread[key], list, "nodes")
+    author = nodes[0]["author"] if nodes else None
+    return None if author is None else typed(author, str, "login").lower()
+
+
+def held_by_me(node: Any, account: str) -> bool:
+    threads = node["reviewThreads"]
+    if typed(threads, bool, "pageInfo", "hasNextPage"):
+        return False
+    mine = account.lower()
+    waiting = [
+        not typed(thread, bool, "isResolved")
+        and commenter(thread, "first") == mine
+        and commenter(thread, "last") == mine
+        for thread in typed(threads, list, "nodes")
+    ]
+    return any(waiting)
+
+
 def review_skip(
     account: str,
-    draft: bool,  # noqa: FBT001
-    bot: bool,  # noqa: FBT001
+    ignored: str | None,
     votes: list[tuple[str, str, str | None]],
     sha: str,
+    held: bool,  # noqa: FBT001
 ) -> str | None:
-    if draft:
-        return "draft"
-    if bot:
-        return "bot"
+    if ignored:
+        return ignored
     if any(login.lower() == account.lower() and state in ("APPROVED", "DISMISSED") for login, state, _ in votes):
         return "approved by me"
     if waiting_on_author(votes, account, sha):
+        return "waiting on the author"
+    if held:
         return "waiting on the author"
     if reviewed_on_head(votes, account, sha):
         return "reviewed by me on this head"
@@ -218,8 +246,10 @@ def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
         )
     )
     votes = review_votes(node)
-    skip = review_skip(repo.gh_account, draft, typename == "Bot" or is_bot(login, cfg.ignore_logins), votes, sha)
-    return Review(url, sha, skip)
+    held = held_by_me(node, repo.gh_account) and not waiting_on_author(votes, repo.gh_account, sha)
+    bot = typename == "Bot" or is_bot(login, cfg.ignore_logins)
+    skip = review_skip(repo.gh_account, "draft" if draft else "bot" if bot else None, votes, sha, held)
+    return Review(url, sha, skip, held=held and skip == "waiting on the author")
 
 
 def list_others(repo: Repo, cfg: Config, token: str) -> tuple[list[Review], list[str]]:
