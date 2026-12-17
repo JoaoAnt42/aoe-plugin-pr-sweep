@@ -169,3 +169,14 @@ def test_the_default_receive_prompt_lists_the_items():
 
 def test_dry_run_is_on_by_default():
     assert config.load({}).dry_run is True
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("", ""), ("  ", ""), (5, ""), (["x"], ""), ("  ./check.sh \n", "./check.sh")]
+)
+def test_gate_is_a_stripped_string_or_empty(value, expected):
+    assert config.load({"gate": value}).gate == expected
+
+
+def test_gate_is_empty_by_default():
+    assert config.load({}).gate == ""

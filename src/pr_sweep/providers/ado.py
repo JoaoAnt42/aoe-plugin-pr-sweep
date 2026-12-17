@@ -95,15 +95,15 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[T
         found = thread_of(thread_id, [(key, bot) for _, key, _, bot in read], user)
         threads.append(found)
         if not found.blocking:
-            comment, _, shown, _ = read[0]
-            items.append(Item(f"thread:{thread_id}", f"thread by {shown}: {summary(comment.get('content') or '')}"))
+            _, _, shown, _ = read[0]
+            items.append(Item(f"thread:{thread_id}", f"thread by {summary(shown)}"))
             continue
         comment, key, shown = next((comment, key, shown) for comment, key, shown, bot in reversed(read) if not bot)
         if key.lower() != user.lower():
             items.append(
                 Item(
                     f"thread:{thread_id}:{typed(comment, int, 'id')}",
-                    f"thread by {shown}: {summary(comment.get('content') or '')}",
+                    f"thread by {summary(shown)}",
                 )
             )
     return threads, items

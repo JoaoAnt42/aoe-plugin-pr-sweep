@@ -26,3 +26,10 @@ def test_children_get_no_stdin(monkeypatch):
     monkeypatch.setattr(proc.subprocess, "run", fake_run)
     proc.run(["true"])
     assert seen["stdin"] is subprocess.DEVNULL
+
+
+def test_output_that_is_not_utf8_is_replaced_and_never_raises():
+    result = proc.run(["sh", "-c", "printf '\\377'; printf '\\377' >&2"])
+    assert result.returncode == 0
+    assert result.stdout == "\ufffd"
+    assert result.stderr == "\ufffd"
