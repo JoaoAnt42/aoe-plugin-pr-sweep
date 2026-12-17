@@ -1087,6 +1087,27 @@ ADO_REVIEW_ONE_PR = {
     "commitId missing": ado_on_node(without("lastMergeSourceCommit", "commitId")),
     "commitId not a string": ado_on_node(lambda n: n["lastMergeSourceCommit"].update(commitId=5)),
 }
+def broken_thread(status, change):
+    return lambda: threads_answer(change(thread(1, [comment(11, REV_A)], status=status)))
+
+
+def thread_without(key):
+    return lambda found: {name: value for name, value in found.items() if name != key}
+
+
+def thread_with(key, value):
+    return lambda found: {**found, key: value}
+
+
+ADO_REVIEW_THREADS = {
+    "threads call fails": lambda: done(1, "", "threads-boom"),
+    "threads without value": lambda: {"count": 0},
+    "threads value not a list": lambda: {"value": {}},
+    "active thread without comments": broken_thread("active", thread_without("comments")),
+    "active thread comments not a list": broken_thread("active", thread_with("comments", "text")),
+    "pending thread without comments": broken_thread("pending", thread_without("comments")),
+    "pending thread comments not a list": broken_thread("pending", thread_with("comments", {})),
+}
 ADO_REVIEW_URL_LESS = {
     "no pullRequestId": ado_on_node(without("pullRequestId")),
     "pullRequestId not an int": ado_set_to("pullRequestId", "1"),
@@ -1095,6 +1116,7 @@ ADO_REVIEW_CASES = (
     [pytest.param(case, "repo", id=f"repo-{label}") for label, case in ADO_REVIEW_WHOLE_REPO.items()]
     + [pytest.param(case, "pr", id=f"pr-{label}") for label, case in ADO_REVIEW_ONE_PR.items()]
     + [pytest.param(case, "pr without url", id=f"no-url-{label}") for label, case in ADO_REVIEW_URL_LESS.items()]
+    + [pytest.param(case, "pr threads", id=f"threads-{label}") for label, case in ADO_REVIEW_THREADS.items()]
 )
 
 
@@ -1108,7 +1130,9 @@ def test_malformed_azure_devops_review_answers_fail_only_the_unreadable_part(h, 
         ],
     )
     h.add_ledger(review_only=True, account="good-dev", review_prs=[ado_review(5, draft=True)])
-    if callable(case):
+    if scope == "pr threads":
+        h.fake.az_threads[1] = case()
+    elif callable(case):
         case(h.fake.az_review_prs[SHOP_REPO])
     else:
         h.fake.az_review_prs[SHOP_REPO] = case
@@ -1131,7 +1155,7 @@ def test_malformed_azure_devops_review_answers_fail_only_the_unreadable_part(h, 
         failed = [line for line in mentions if not line.startswith(sibling + " ")]
         assert len(failed) == 1, h.out
         assert len(failed[0].split()) > 1
-        if scope == "pr":
+        if scope in ("pr", "pr threads"):
             assert failed[0].startswith(shop_url(1) + " ")
     assert h.all_launches() == []
     assert f"review:{shop_url(1)}" not in (h.snapshot() or {})
@@ -2722,6 +2746,109 @@ def test_azure_devops_review_state_is_pruned_and_only_matches_its_url(h):
     assert titles(h.adds()) == [f"review-{SHOP_REPO}"]
     assert urls_in(h.fake.kickoffs[f"review-{SHOP_REPO}"]) == [f"Review {url(2)} in {SHOP_NAME}."]
     assert set(h.snapshot()) == {*kept, f"review:{url(2)}"}
+
+
+def my_open_thread(me=ME):
+    return threads_answer(thread(1, [comment(11, me)]))
+
+
+def author_answered(me=ME):
+    return threads_answer(thread(1, [comment(11, me), comment(12, REV_A)]))
+
+
+def test_an_azure_devops_pr_waiting_on_the_author_is_held_until_the_author_answers_on_the_same_head(h):
+    url = shop_url(1)
+    h.add_shop(review_only=True, review_prs=[ado_review(1)])
+    h.fake.az_threads[1] = my_open_thread()
+    h.write_state({f"review:{url}": [ado_sha(1)], "unrelated": ["x"]})
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} skip: waiting on the author"]
+    assert h.all_launches() == []
+    assert h.snapshot() == {f"review-held:{url}": [], "unrelated": ["x"]}
+    assert h.run() == 0, h.out
+    assert h.all_launches() == []
+    h.fake.az_threads[1] = author_answered()
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == [f"review-{SHOP_REPO}"]
+    assert urls_in(h.fake.kickoffs[f"review-{SHOP_REPO}"]) == [f"Review {url} in {SHOP_NAME}."]
+    assert h.snapshot()[f"review:{url}"] == [ado_sha(1)]
+    assert f"review-held:{url}" not in h.snapshot()
+
+
+def test_an_azure_devops_pr_the_author_answered_waits_for_the_live_review_session_without_a_changed_note(h):
+    url = shop_url(1)
+    path = h.add_shop(review_only=True, review_prs=[ado_review(1)])
+    h.fake.az_threads[1] = my_open_thread()
+    h.write_state({f"review:{url}": [ado_sha(1)]})
+    assert h.run() == 0, h.out
+    h.fake.az_threads[1] = author_answered()
+    h.fake.sessions["work"] = [session("s-rev", f"review-{SHOP_REPO}", path=path)]
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} review: waits for the live review session"]
+    assert h.adds() == []
+    assert h.snapshot()[f"review-wait:{url}"] == [ado_sha(1)]
+    assert f"review:{url}" not in h.snapshot()
+    assert "changed since its review session opened" not in h.out
+    assert "changed since its review session opened" not in h.inbox()
+
+
+def test_azure_devops_prs_skipped_before_the_threads_are_read_get_no_threads_call_and_no_held_key(h):
+    skipped = {number: why for number, (_, why) in ADO_REVIEW_SKIPPED.items()}
+    h.add_shop(
+        review_only=True,
+        review_prs=[ado_review(n, **kwargs) for n, (kwargs, _) in ADO_REVIEW_SKIPPED.items()] + [ado_review(10)],
+    )
+    for number in (*skipped, 10):
+        h.fake.az_threads[number] = my_open_thread(ME)
+    assert h.run() == 0, h.out
+    asked = [
+        int(re.search(r"pullRequestId=(\d+)", " ".join(cmd)).group(1))
+        for cmd in h.commands(lambda cmd: cmd[:3] == ["az", "devops", "invoke"])
+    ]
+    assert asked == [10]
+    for number, why in skipped.items():
+        assert h.route_lines(shop_url(number)) == [f"{shop_url(number)} skip: {why}"]
+    assert h.route_lines(shop_url(10)) == [f"{shop_url(10)} skip: waiting on the author"]
+    assert [key for key in h.snapshot() if key.startswith("review-held:")] == [f"review-held:{shop_url(10)}"]
+
+
+def test_a_dry_run_writes_no_held_key_and_a_closed_pr_loses_its_held_key(h):
+    url = shop_url
+    h.add_shop(review_only=True, review_prs=[ado_review(1)])
+    h.fake.az_threads[1] = my_open_thread()
+    other = pr_url("acme/elsewhere", 9)
+    kept = {f"review-held:{other}": [], f"review:{other}": [OLD_HEAD]}
+    closed = {f"review-held:{url(9)}": [], f"review:{url(9)}": [OLD_HEAD], f"review-wait:{url(9)}": [OLD_HEAD]}
+    h.write_state({**kept, **closed})
+    before = h.state_text()
+    assert h.run(dry=True) == 0, h.out
+    assert h.state_text() == before
+    assert h.route_lines(url(1)) == [f"{url(1)} skip: waiting on the author"]
+    assert h.run() == 0, h.out
+    assert h.snapshot() == {**kept, f"review-held:{url(1)}": []}
+
+
+def test_a_failed_save_after_a_pr_is_held_prints_one_line_and_the_next_repo_still_runs(h):
+    h.add_shop(review_only=True, review_prs=[ado_review(1)])
+    h.add_ledger(review_only=True, review_prs=[ado_review(2, creator="dev-x@ledger.example")])
+    h.fake.az_threads[1] = my_open_thread()
+    h.fake.az_threads[2] = my_open_thread(person(ME_LEDGER))
+    real_replace = os.replace
+    attempts = []
+
+    def fail_first(source, target):
+        attempts.append(target)
+        if len(attempts) == 1:
+            raise OSError("disk full")
+        real_replace(source, target)
+
+    with mock.patch("os.replace", side_effect=fail_first):
+        assert h.run() == 1, h.out
+    assert h.route_lines(shop_url(1)) == [f"{shop_url(1)} skip: waiting on the author"]
+    assert h.route_lines(ledger_url(2)) == [f"{ledger_url(2)} skip: waiting on the author"]
+    assert len([line for line in h.lines_with("cannot save") if line.startswith(SHOP_NAME)]) == 1, h.out
+    assert h.all_launches() == []
+    assert h.snapshot()[f"review-held:{ledger_url(2)}"] == []
 
 
 def test_the_tests_and_sources_name_no_real_org_repo_or_person():

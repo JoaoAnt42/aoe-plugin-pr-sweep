@@ -300,3 +300,36 @@ def test_list_others_returns_reviews_with_the_reason_to_skip(az, repo):
         assert by_url[pr_url(number)].sha == sha_of(number)
     [cmd] = az.listings()
     assert "--creator" not in cmd
+
+
+def test_list_others_holds_a_pr_only_while_a_thread_i_started_waits_on_the_author(az, repo):
+    me = person(USER.upper())
+    author = person(REV_A)
+    build = person("build@example.org", "Storefront Build Service (example-org)")
+    no_name = {"displayName": "Ghost"}
+    threads = {
+        1: [thread(1, [comment(11, me)])],
+        2: [thread(1, [comment(11, person(USER))], status="pending")],
+        3: [thread(1, [comment(11, person(USER)), comment(12, author)])],
+        4: [thread(1, [comment(11, build), comment(12, person(USER))])],
+        5: [thread(1, [comment(11, author, "system"), comment(12, person(USER))])],
+        6: [thread(1, [comment(11, person(USER)), comment(12, author, "system")])],
+        7: [thread(1, [comment(11, person(USER))], status="fixed")],
+        8: [thread(1, [comment(11, person(USER)), comment(12, no_name)])],
+        9: [thread(1, [comment(11, {}), comment(12, person(USER))])],
+        10: [thread(1, [comment(11, person(USER))]), thread(2, [comment(21, person(USER)), comment(22, author)])],
+        11: [],
+    }
+    held = {1, 2, 5, 6, 10}
+    az.review_prs = [ado_review(number) for number in threads]
+    for number, answer in threads.items():
+        az.threads[number] = threads_answer(*answer)
+
+    reviews, failures = ado.list_others(repo, Config(), USER)
+
+    assert failures == []
+    by_url = {review.url: review for review in reviews}
+    assert {number: by_url[pr_url(number)].skip for number in threads} == {
+        number: "waiting on the author" if number in held else None for number in threads
+    }
+    assert {number for number in threads if by_url[pr_url(number)].held} == held
