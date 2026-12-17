@@ -1587,7 +1587,7 @@ def test_ado_receive_items_and_the_ready_rule(h):
     assert not h.state.exists()
     h.fake.sessions["work"] = [
         session(f"s-{number}", f"pr-storefront-{number}", path=wt(shop, f"feat/ado-{number}"))
-        for number in (201, 202, 203, 204)
+        for number in (201, 202, 203, 204, 213)
     ]
     assert h.run() == 0, h.out
     reviewer_b = REV_B["uniqueName"]
@@ -3501,7 +3501,8 @@ def gated_run(h, gate_result, dry=False, prs=None):
     h.gate = "./check.sh"
     h.fake.gate_result = gate_result
     h.config_lines = ["repos[1] acme/missing: no git checkout"]
-    h.add_repo(prs=prs or [asks(1), asks(2), ready_pr(3)])
+    h.add_repo(prs=prs or [asks(2), ready_pr(3)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
     h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
     return h.run(dry=dry)
 
