@@ -604,7 +604,7 @@ class Harness:
             inbox_mode=self.inbox_mode,
             inbox_profile=self.inbox_profile,
             gh_path=GH,
-            **({"gate": self.gate} if self.gate else {}),
+            gate=self.gate,
             **self.extra,
         )
 

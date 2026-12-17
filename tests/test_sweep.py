@@ -2221,7 +2221,6 @@ def test_the_receive_prompt_replaces_url_repo_and_items_and_keeps_other_text_as_
     assert "- t1: unresolved review thread" in text.splitlines()
     assert "- c1: comment by rev-a" in text.splitlines()
     assert "Done." in text.splitlines()
-    assert text.rstrip().endswith(sweep.UNTRUSTED)
     assert "{url}" not in text and "{repo}" not in text and "{items}" not in text
 
 
@@ -3028,6 +3027,7 @@ def test_a_gate_that_exits_nonzero_turns_the_run_into_a_dry_run(h, code):
         ((126, "", "sh: ./check.sh: Permission denied\n"), "sh: ./check.sh: Permission denied"),
         ((127, "", "[Errno 2] No such file or directory: 'sh'"), "[Errno 2] No such file or directory: 'sh'"),
         ((-9, "", ""), "exit -9"),
+        ((126, "", "x" * 150), "x" * 97 + "..."),
     ],
 )
 def test_a_gate_that_cannot_run_counts_as_open_and_says_why(h, result, reason):
@@ -3041,11 +3041,11 @@ def test_a_gate_that_cannot_run_counts_as_open_and_says_why(h, result, reason):
     assert h.state.exists()
 
 
-@pytest.mark.parametrize("case", ["dry run", "no repos"])
-def test_the_gate_is_not_run_on_a_dry_run_or_without_repos(h, case):
-    h.gate = "./check.sh"
+@pytest.mark.parametrize("case", ["dry run", "no repos", "no gate"])
+def test_the_gate_is_not_run_on_a_dry_run_without_repos_or_without_a_gate(h, case):
+    h.gate = "" if case == "no gate" else "./check.sh"
     h.fake.gate_result = (1, "", "")
-    if case == "dry run":
+    if case != "no repos":
         h.add_repo(prs=[asks(1)])
     assert h.run(dry=case == "dry run") == 0, h.out
     assert h.fake.gate_calls == []

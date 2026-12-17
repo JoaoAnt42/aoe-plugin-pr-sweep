@@ -50,7 +50,7 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. |
 | `gh_path` | `gh` | The `gh` executable to run. |
-| `gate` | empty | A shell command run with `sh -c` before each run. Exit 0 runs as normal, any other exit makes the run a dry run. Empty means no gate. |
+| `gate` | empty | A shell command run with `sh -c` before each run. While it says no, the run is a dry run. See [Gate](#gate). |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
 | `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
 | `launch_cap` (advanced) | 5 | Most new sessions one run may open, shared by receive and review (0 to 100). |
@@ -84,10 +84,11 @@ If a wrapper around `gh` rewrites `GH_TOKEN` (for example one that picks an acco
 
 Every launch and message spends quota. `launch_cap` limits how many a run makes. The gate limits when. Use it to hold launches outside work hours, or while you're near a usage limit.
 
-- The gate runs once per run, with a 10 second timeout.
-- It doesn't run when `dry_run` is on.
-- Exit 0: the run goes on as normal. Any other exit makes it a dry run, and the run's lines say `gate closed (exit N): dry run`.
-- A gate that can't run counts as open: a timeout, exit 126 or 127, or a kill by a signal. The run's lines say why, so a typo doesn't stop every run.
+- It runs once per run, Run now included, with a 10 second timeout. It doesn't run when `dry_run` is on.
+- Exit 0: the run goes on as normal.
+- Exit 124 (the timeout, or the gate's own 124), 126 or 127, or `sh` itself killed by a signal: the gate couldn't run, so it counts as open and the run's lines say why. A typo doesn't stop every run.
+- Any other exit: the run is a dry run, and its lines say `gate closed (exit N): dry run`. A command inside the gate killed by a signal makes `sh` exit 128 or more, so that's closed too.
+- Keep it fast. On a timeout only `sh` is killed, not what it started.
 
 This gate is open from 9:00 to 18:59 on weekdays:
 
@@ -143,7 +144,7 @@ The plugin starts with `dry_run` on. A dry run:
 - Writes no `state.json` and prunes nothing from it.
 - Records one "would" line in `status.json` for each launch or message it would have made.
 
-A closed `gate` turns a run into a dry run too, Run now included.
+A closed [gate](#gate) turns a run into a dry run too.
 
 Read those lines in the home pane. Turn `dry_run` off when they look right.
 

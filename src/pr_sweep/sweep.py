@@ -10,7 +10,7 @@ from pr_sweep.errors import Failed
 from pr_sweep.launcher import Ctx, Target
 from pr_sweep.models import Item, Pr, Review
 from pr_sweep.proc import run
-from pr_sweep.providers import ado, github, one_line, reason
+from pr_sweep.providers import ado, github, one_line, reason, summary
 from pr_sweep.routing import feedback, load_state, prune_state, review_due, route, save_state
 
 INBOX = (
@@ -438,7 +438,7 @@ def check_gate(command: str) -> tuple[bool, str | None]:
     if code == 0:
         return True, None
     if code < 0 or code in GATE_UNRUNNABLE:
-        return True, f"gate could not run ({reason(result)}): treated as open"
+        return True, f"gate could not run ({summary(reason(result))}): treated as open"
     return False, f"gate closed (exit {code}): dry run"
 
 
