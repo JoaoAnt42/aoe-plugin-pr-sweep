@@ -23,13 +23,21 @@ Every run it does this for each repository you list:
 aoe plugin install gh:JoaoAnt42/aoe-plugin-pr-sweep
 ```
 
-Or from a local path:
+Or from a local clone:
 
 ```bash
 aoe plugin install /path/to/aoe-plugin-pr-sweep
 ```
 
-Then set it up in the host Settings, in the TUI or the web dashboard.
+aoe refuses a source folder with symlinks in it, and `uv sync` fills `.venv` with them. To install from a working copy you develop in, install from an export instead:
+
+```bash
+mkdir -p /tmp/pr-sweep-src
+git archive HEAD | tar -x -C /tmp/pr-sweep-src
+aoe plugin install /tmp/pr-sweep-src
+```
+
+Then set it up in the host Settings, in the TUI or the web dashboard, or in `config.toml` (see below).
 
 ## Settings
 
@@ -70,6 +78,40 @@ The host, the Azure DevOps organization and the project come from the checkout's
 ### `gh_path`
 
 If a wrapper around `gh` rewrites `GH_TOKEN` (for example one that picks an account from the current directory), it overwrites the token this plugin sets for each repository. Set `gh_path` to the absolute path of the real binary, such as `/usr/bin/gh`. The plugin also removes `GH_TOKEN` and `GITHUB_TOKEN` from the environment of every `gh` call it makes.
+
+### Setting it up in `config.toml`
+
+aoe keeps these settings in its global `config.toml` (`~/.config/agent-of-empires/config.toml` on Linux). Editing that file works as well as the Settings form, and it's the easy way for a script or an agent to add many repositories. The plugin reads its settings through the host on every run, so the next run picks up the change with no restart.
+
+```toml
+[plugins."io.github.joaoant42.pr-sweep".settings]
+gh_path = "/usr/bin/gh"
+ignore_logins = ["*[bot]", "ci-reporter"]
+dry_run = true
+
+[[plugins."io.github.joaoant42.pr-sweep".settings.repos]]
+_id = "6f1c2a9e-3b7d-4c55-9a0e-1d2f3a4b5c6d"
+repo = "acme/widgets"
+path = "~/src/widgets"
+profile = "default"
+gh_account = "me-dev"
+sweep = true
+review = true
+
+[[plugins."io.github.joaoant42.pr-sweep".settings.repos]]
+_id = "0b8e7d6c-5a4f-4e3d-8c2b-1a0f9e8d7c6b"
+repo = "Shop/storefront"
+path = "~/src/storefront"
+profile = "work"
+sweep = true
+review = false
+azure_config_dir = "~/.azure-shop"
+```
+
+- Add these tables after the `[plugins."io.github.joaoant42.pr-sweep"]` table that `aoe plugin install` writes, and don't repeat a table that is already there.
+- Give each repository item its own `_id`, a new UUID (`uuidgen` prints one). The Settings form uses it to track an item across edits.
+- Keys you leave out take the defaults in the table above.
+- Copy the file first. A broken `config.toml` stops aoe from loading its config.
 
 ## Dry run
 
