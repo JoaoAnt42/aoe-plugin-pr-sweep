@@ -1,11 +1,210 @@
+import os
+from datetime import datetime
+from typing import Any
+
 from pr_sweep.config import Config, Repo
-from pr_sweep.models import Pr, Review
-from pr_sweep.proc import run  # noqa: F401
+from pr_sweep.errors import Failed
+from pr_sweep.models import Note, Pr, Review
+from pr_sweep.proc import run
+from pr_sweep.providers import SHAPE_ERRORS, collect, is_bot, one_line, parse_json, reason, typed, unexpected
+
+SEARCH_QUERY = """
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    pageInfo { hasNextPage }
+    nodes {
+      ... on PullRequest {
+        url number title mergeable isDraft reviewDecision headRefOid headRefName
+        isCrossRepository headRepository { nameWithOwner }
+        commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+        reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { id isResolved } }
+        comments(last: 100) { pageInfo { hasPreviousPage } nodes { id author { login __typename } body createdAt } }
+        reviews(last: 100) {
+          pageInfo { hasPreviousPage }
+          nodes { id author { login __typename } state body createdAt }
+        }
+      }
+    }
+  }
+}
+"""
+
+REVIEW_QUERY = """
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    pageInfo { hasNextPage }
+    nodes {
+      ... on PullRequest {
+        url number isDraft headRefOid headRefName
+        isCrossRepository headRepository { nameWithOwner }
+        author { login __typename }
+        reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
+      }
+    }
+  }
+}
+"""
 
 
-def list_mine(repo: Repo, cfg: Config) -> tuple[list[Pr], list[str], list[str]]:  # noqa: ARG001
-    return [], [], []
+def gh_env(token: str | None = None) -> dict[str, str]:
+    env = {key: value for key, value in os.environ.items() if key not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    if token:
+        env["GH_TOKEN"] = token
+    return env
 
 
-def list_others(repo: Repo, cfg: Config) -> tuple[list[Review], list[str]]:  # noqa: ARG001
-    return [], []
+def gh_token(repo: Repo, cfg: Config) -> str:
+    result = run([cfg.gh_path, "auth", "token", "-u", repo.gh_account], env=gh_env())
+    token = result.stdout.strip()
+    if result.returncode or not token:
+        raise Failed(f"no gh token for {repo.gh_account}: {reason(result)}")
+    return token
+
+
+def moment(node: Any, key: str) -> datetime:
+    value = datetime.fromisoformat(typed(node, str, key))
+    if value.tzinfo is None:
+        raise Failed(f"{key} has no timezone")
+    return value
+
+
+def note_of(item: Any, kind: str) -> Note:
+    author = item["author"]
+    login, person = ("ghost", True) if author is None else (
+        typed(author, str, "login"), typed(author, str, "__typename") == "User",
+    )
+    return Note(
+        typed(item, str, "id"), kind, login, item.get("state", ""), typed(item, str, "body"),
+        moment(item, "createdAt"), person,
+    )
+
+
+def notes_of(node: Any, kind: str) -> list[Note]:
+    connection = node[kind + "s"]
+    if typed(connection, bool, "pageInfo", "hasPreviousPage"):
+        raise Failed(f"more than 100 {kind}s")
+    return [note_of(item, kind) for item in connection["nodes"]]
+
+
+def head_repo_of(node: Any) -> str:
+    head = node.get("headRepository")
+    name = head.get("nameWithOwner") if isinstance(head, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def read_pr(node: Any) -> Pr:
+    threads = node["reviewThreads"]
+    if typed(threads, bool, "pageInfo", "hasNextPage"):
+        raise Failed("more than 100 review threads")
+    commit = node["commits"]["nodes"][0]["commit"]
+    rollup = commit["statusCheckRollup"]
+    decision = node["reviewDecision"]
+    if decision is not None:
+        typed(node, str, "reviewDecision")
+    cross = typed(node, bool, "isCrossRepository")
+    return Pr(
+        typed(node, str, "url"), typed(node, int, "number"), decision,
+        typed(node, str, "headRefOid"), typed(node, str, "headRefName"),
+        moment(commit, "committedDate"),
+        [typed(item, str, "id") for item in threads["nodes"] if not typed(item, bool, "isResolved")],
+        notes_of(node, "comment") + notes_of(node, "review"),
+        None if rollup is None else typed(rollup, str, "state"),
+        typed(node, str, "title"), typed(node, str, "mergeable"),
+        head_repo=head_repo_of(node) if cross else None,
+    )
+
+
+def github_url(node: Any) -> str | None:
+    return node["url"] if isinstance(node, dict) and isinstance(node.get("url"), str) else None
+
+
+def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str) -> list[Any]:
+    token = gh_token(repo, cfg)
+    search = f"repo:{repo.name} is:pr is:open {qualifier}{repo.gh_account}"
+    result = run(
+        [cfg.gh_path, "api", "graphql", "-f", f"query={query}", "-f", f"q={search}"], env=gh_env(token),
+    )
+    if result.returncode:
+        raise Failed(reason(result))
+    answer = parse_json(result.stdout)
+    try:
+        if answer.get("errors"):
+            raise Failed(one_line(str(answer["errors"])))
+        found = answer["data"]["search"]
+        if typed(found, bool, "pageInfo", "hasNextPage"):
+            raise Failed("more than 100 open PRs")
+        return typed(found, list, "nodes")
+    except SHAPE_ERRORS as error:
+        raise Failed(unexpected(error)) from None
+
+
+def list_mine(repo: Repo, cfg: Config) -> tuple[list[Pr], list[str], list[str]]:
+    nodes = search_nodes(repo, cfg, SEARCH_QUERY, "author:")
+    return collect(nodes, github_url, lambda node, _: None if typed(node, bool, "isDraft") else read_pr(node))
+
+
+def review_votes(node: Any) -> list[tuple[str, str, str | None]]:
+    connection = node["reviews"]
+    if typed(connection, bool, "pageInfo", "hasPreviousPage"):
+        raise Failed("more than 100 reviews")
+    votes = []
+    for item in connection["nodes"]:
+        author, commit = item["author"], item["commit"]
+        votes.append((
+            "ghost" if author is None else typed(author, str, "login"),
+            typed(item, str, "state"),
+            None if commit is None else typed(commit, str, "oid"),
+        ))
+    return votes
+
+
+def waiting_on_author(votes: list[tuple[str, str, str | None]], account: str, sha: str) -> bool:
+    latest = {}
+    for login, state, oid in votes:
+        if login.lower() != account.lower() and state != "COMMENTED":
+            latest[login] = (state, oid)
+    return any(state == "CHANGES_REQUESTED" and oid == sha for state, oid in latest.values())
+
+
+def reviewed_on_head(votes: list[tuple[str, str, str | None]], account: str, sha: str) -> bool:
+    mine = [oid for login, _, oid in votes if login.lower() == account.lower()]
+    return bool(mine) and mine[-1] == sha
+
+
+def review_skip(
+    account: str, draft: bool, bot: bool, votes: list[tuple[str, str, str | None]], sha: str,  # noqa: FBT001
+) -> str | None:
+    if draft:
+        return "draft"
+    if bot:
+        return "bot"
+    if any(login.lower() == account.lower() and state in ("APPROVED", "DISMISSED") for login, state, _ in votes):
+        return "approved by me"
+    if waiting_on_author(votes, account, sha):
+        return "waiting on the author"
+    if reviewed_on_head(votes, account, sha):
+        return "reviewed by me on this head"
+    return None
+
+
+def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
+    draft, url, sha = typed(node, bool, "isDraft"), typed(node, str, "url"), typed(node, str, "headRefOid")
+    typed(node, bool, "isCrossRepository")
+    typed(node, int, "number")
+    typed(node, str, "headRefName")
+    head = node["headRepository"]
+    if head is not None:
+        typed(head, str, "nameWithOwner")
+    author = node["author"]
+    login, typename = ("ghost", "User") if author is None else (
+        typed(author, str, "login"), typed(author, str, "__typename"),
+    )
+    votes = review_votes(node)
+    skip = review_skip(repo.gh_account, draft, typename == "Bot" or is_bot(login, cfg.ignore_logins), votes, sha)
+    return Review(url, sha, skip)
+
+
+def list_others(repo: Repo, cfg: Config) -> tuple[list[Review], list[str]]:
+    nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:")
+    reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, node))
+    return reviews, failures
