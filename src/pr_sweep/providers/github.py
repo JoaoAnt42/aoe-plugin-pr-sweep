@@ -2,7 +2,7 @@ import os
 from datetime import datetime
 from typing import Any
 
-from pr_sweep.config import Config, Repo
+from pr_sweep.config import Config, Repo, short_name
 from pr_sweep.errors import Failed
 from pr_sweep.models import Note, Pr, Review
 from pr_sweep.proc import run
@@ -215,8 +215,10 @@ def commenter(thread: Any, key: str) -> str | None:
 
 
 def review_threads(repo: Repo, cfg: Config, token: str, number: int) -> Any:
-    owner, name = repo.name.split("/", 1)
-    data = graphql(cfg, token, THREADS_QUERY, "-f", f"owner={owner}", "-f", f"name={name}", "-F", f"number={number}")
+    owner = repo.name.split("/", 1)[0]
+    data = graphql(
+        cfg, token, THREADS_QUERY, "-f", f"owner={owner}", "-f", f"name={short_name(repo)}", "-F", f"number={number}"
+    )
     return data["repository"]["pullRequest"]["reviewThreads"]
 
 

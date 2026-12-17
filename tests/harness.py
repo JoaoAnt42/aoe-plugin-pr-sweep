@@ -325,7 +325,6 @@ class Fake:
         self.search = {}
         self.review_search = {}
         self.review_graphql = []
-        self.thread_graphql = []
         self.graphql = []
         self.sessions = {}
         self.worktrees = {}
@@ -412,10 +411,9 @@ class Fake:
     def threads(self, cmd):
         fields = dict(cmd[index + 1].split("=", 1) for index, part in enumerate(cmd) if part in ("-f", "-F"))
         name, number = f"{fields['owner']}/{fields['name']}", int(fields["number"])
-        self.thread_graphql.append((name, number))
         answer = self.review_search.get(name, search_answer([]))
         [node] = [node for node in answer["data"]["search"]["nodes"] if node["number"] == number]
-        found = {key: node[key] for key in ("reviewThreads",) if key in node}
+        found = {"reviewThreads": node["reviewThreads"]} if "reviewThreads" in node else {}
         return done(0, json.dumps({"data": {"repository": {"pullRequest": found}}}))
 
     def add(self, cmd):

@@ -136,7 +136,7 @@ class FakeGh:
         if cmd[1:3] == ["api", "graphql"] and "-F" in cmd:
             number = int(cmd[cmd.index("-F") + 1].removeprefix("number="))
             [node] = [node for node in self.answer["data"]["search"]["nodes"] if node["number"] == number]
-            found = {key: node[key] for key in ("reviewThreads",) if key in node}
+            found = {"reviewThreads": node["reviewThreads"]} if "reviewThreads" in node else {}
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {"repository": {"pullRequest": found}}}), "")
         if cmd[1:3] == ["api", "graphql"]:
             out = self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
@@ -357,7 +357,12 @@ THREAD_CASES = {
         "reviewed by me on this head",
     ),
 }
-HELD_CASES = list(THREAD_CASES)[:4]
+HELD_CASES = {
+    "my unresolved thread with my comment last",
+    "my login in another case",
+    "my review on this head",
+    "one answered thread and one waiting",
+}
 
 
 @pytest.mark.parametrize(
