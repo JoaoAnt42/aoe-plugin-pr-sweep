@@ -2981,3 +2981,70 @@ def test_kept_lines_of_a_profile_whose_every_item_failed_still_go_out(h):
     assert h.run() == 0, h.out
     assert "kept line" in h.inbox()
     assert "lines:p2" not in (h.snapshot() or {})
+
+
+def gated_run(h, gate_result, dry=False, prs=None):
+    h.gate = "./check.sh"
+    h.fake.gate_result = gate_result
+    h.config_lines = ["repos[1] acme/missing: no git checkout"]
+    h.add_repo(prs=prs or [asks(1), asks(2), ready_pr(3)])
+    h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
+    return h.run(dry=dry)
+
+
+@pytest.mark.parametrize("stdout", ["", "all clear\n", "\ufffd\ufffd"])
+def test_a_gate_that_exits_zero_runs_once_through_sh_and_the_run_goes_on_without_a_gate_line(h, stdout):
+    assert gated_run(h, (0, stdout, "")) == 0, h.out
+    assert h.fake.gate_calls == [(["sh", "-c", "./check.sh"], 10)]
+    assert h.lines_with("gate") == []
+    assert len(h.adds()) == 1
+    assert len(h.sends()) == 1
+    assert h.state.exists()
+
+
+@pytest.mark.parametrize("code", [1, 2, 125, 255])
+def test_a_gate_that_exits_nonzero_turns_the_run_into_a_dry_run(h, code):
+    h.write_state({pr_url(WIDGETS, 9): ["gone"]})
+    text = h.state_text()
+    assert gated_run(h, (code, "", "")) == 0, h.out
+    assert h.fake.gate_calls == [(["sh", "-c", "./check.sh"], 10)]
+    assert h.lines[:2] == [
+        "repos[1] acme/missing: no git checkout",
+        f"gate closed (exit {code}): dry run",
+    ]
+    assert h.commands(lambda cmd: cmd[:2] in (["aoe", "add"], ["aoe", "send"])) == []
+    assert h.git_commands("worktree", "add") == []
+    assert h.state_text() == text
+    assert h.lines_with("would"), h.out
+
+
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [
+        ((124, "", "timed out after 10s"), "timed out after 10s"),
+        ((124, "", ""), "exit 124"),
+        ((126, "", "sh: ./check.sh: Permission denied\n"), "sh: ./check.sh: Permission denied"),
+        ((127, "", "[Errno 2] No such file or directory: 'sh'"), "[Errno 2] No such file or directory: 'sh'"),
+        ((-9, "", ""), "exit -9"),
+    ],
+)
+def test_a_gate_that_cannot_run_counts_as_open_and_says_why(h, result, reason):
+    assert gated_run(h, result) == 0, h.out
+    assert h.lines[:2] == [
+        "repos[1] acme/missing: no git checkout",
+        f"gate could not run ({reason}): treated as open",
+    ]
+    assert len(h.adds()) == 1
+    assert len(h.sends()) == 1
+    assert h.state.exists()
+
+
+@pytest.mark.parametrize("case", ["dry run", "no repos"])
+def test_the_gate_is_not_run_on_a_dry_run_or_without_repos(h, case):
+    h.gate = "./check.sh"
+    h.fake.gate_result = (1, "", "")
+    if case == "dry run":
+        h.add_repo(prs=[asks(1)])
+    assert h.run(dry=case == "dry run") == 0, h.out
+    assert h.fake.gate_calls == []
+    assert h.lines_with("gate") == []

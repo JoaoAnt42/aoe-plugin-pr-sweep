@@ -320,6 +320,8 @@ class Fake:
         self.capture_text = None
         self.capture_rc = 0
         self.unexpected = []
+        self.gate_result = (0, "", "")
+        self.gate_calls = []
         self.remotes = {}
         self.az_users = {"shop": ME_SHOP, "ledger": ME_LEDGER}
         self.az_prs = {}
@@ -350,6 +352,9 @@ class Fake:
         if cmd[0] == "git" and cmd[1] != "-C" and cwd is not None:
             cmd = ["git", "-C", str(cwd), *cmd[1:]]
         self.calls.append((cmd, env))
+        if cmd[:2] == ["sh", "-c"]:
+            self.gate_calls.append((cmd, timeout))
+            return done(*self.gate_result)
         if cmd[:4] == [GH, "auth", "token", "-u"] and len(cmd) == 5:
             token = self.tokens.get(cmd[4])
             return done(0, token + "\n") if token else done(1, "", "no token for " + cmd[4])
@@ -578,6 +583,7 @@ class Harness:
         self.fake = Fake(self)
         self.inbox_mode = "overall"
         self.inbox_profile = "default"
+        self.gate = ""
         self.config_lines = []
         self.partial_profiles = set()
         self.extra = {
@@ -598,6 +604,7 @@ class Harness:
             inbox_mode=self.inbox_mode,
             inbox_profile=self.inbox_profile,
             gh_path=GH,
+            **({"gate": self.gate} if self.gate else {}),
             **self.extra,
         )
 
