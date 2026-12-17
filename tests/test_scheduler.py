@@ -23,6 +23,8 @@ INBOX = {"id": "s-inbox", "title": "pr-sweep"}
 
 
 class Rig:
+    status_file = "status.json"
+
     def __init__(self, state_dir: Path) -> None:
         self.state_dir = state_dir
         self.now = T0
@@ -31,12 +33,15 @@ class Rig:
         self.events: list[tuple[Any, ...]] = []
         self.outcome: Any = RunResult(lines=["opened pr-acme-1"])
         self.during_run: Any = None
-        self.scheduler = Scheduler(
+        self.scheduler = self.make_scheduler()
+
+    def make_scheduler(self) -> Scheduler:
+        return Scheduler(
             host_call=self.host_call,
             run_once=self.run_once,
             load_config=lambda: self.cfg,
             clock=lambda: self.now,
-            state_dir=state_dir,
+            state_dir=self.state_dir,
         )
 
     def host_call(self, method: str, params: dict[str, Any]) -> Any:
@@ -64,18 +69,42 @@ class Rig:
         return [event[2] for event in self.events if event[:2] == ("host", "ui.notify")]
 
     def status(self) -> dict[str, Any]:
-        path = self.state_dir / "status.json"
+        path = self.state_dir / self.status_file
         assert path.exists()
         return json.loads(path.read_text())
 
     def write_status(self, **fields: Any) -> None:
         body = {"last_run_at": None, "next_run_at": None, "lines": [], "error": None} | fields
-        (self.state_dir / "status.json").write_text(json.dumps(body))
+        (self.state_dir / self.status_file).write_text(json.dumps(body))
+
+
+class FollowRig(Rig):
+    status_file = "followups-status.json"
+
+    def make_scheduler(self) -> Scheduler:
+        return Scheduler(
+            host_call=self.host_call,
+            run_once=self.run_once,
+            load_config=lambda: self.cfg,
+            clock=lambda: self.now,
+            state_dir=self.state_dir,
+            title="Follow-ups",
+            pane_id="pr_sweep_followups_pane",
+            status_file="followups-status.json",
+            frequency_of=lambda cfg: cfg.followup_frequency_minutes,
+            run_action="pr_sweep.followups_run_now",
+            row_title=None,
+        )
 
 
 @pytest.fixture
 def rig(tmp_path: Path) -> Rig:
     return Rig(tmp_path)
+
+
+@pytest.fixture
+def follow_rig(tmp_path: Path) -> FollowRig:
+    return FollowRig(tmp_path)
 
 
 def blocks_of(push: dict[str, Any]) -> list[dict[str, Any]]:
@@ -394,3 +423,84 @@ def test_an_odd_sessions_list_answer_pushes_no_row(rig, listing):
 
     assert rig.runs() == 1
     assert rig.pushes("row-column") == []
+
+
+@pytest.mark.parametrize(("minutes", "seconds"), [(None, 3600), (7, 420)])
+def test_follow_up_next_run_is_one_follow_up_frequency_after_the_run(follow_rig, minutes, seconds):
+    follow_rig.cfg.frequency_minutes = 5
+    if minutes:
+        follow_rig.cfg.followup_frequency_minutes = minutes
+    follow_rig.scheduler.start()
+
+    follow_rig.scheduler.tick()
+
+    assert datetime.fromisoformat(follow_rig.status()["next_run_at"]) == T0 + timedelta(seconds=seconds)
+    assert follow_rig.scheduler.seconds_until_next() == seconds
+    assert not (follow_rig.state_dir / "status.json").exists()
+
+
+def test_follow_up_settings_change_restarts_the_countdown_at_the_follow_up_frequency(follow_rig):
+    follow_rig.scheduler.start()
+    follow_rig.scheduler.tick()
+    follow_rig.advance(minutes=10)
+    follow_rig.cfg.frequency_minutes = 5
+    follow_rig.cfg.followup_frequency_minutes = 45
+
+    follow_rig.scheduler.handle(SETTINGS_CHANGED)
+
+    assert datetime.fromisoformat(follow_rig.status()["next_run_at"]) == follow_rig.now + timedelta(minutes=45)
+    assert follow_rig.scheduler.seconds_until_next() == 2700
+
+
+def test_follow_up_pane_shows_its_own_saved_status_and_a_run_now_button(follow_rig):
+    follow_rig.write_status(
+        last_run_at=T0.replace(hour=11, minute=0).isoformat(),
+        next_run_at=T0.replace(hour=13, minute=0).isoformat(),
+        lines=["aws: nothing due"],
+    )
+    (follow_rig.state_dir / "status.json").write_text(json.dumps({"lines": ["sweep line"]}))
+
+    follow_rig.scheduler.start()
+
+    panes = follow_rig.pushes("home-pane")
+    assert panes
+    assert {pane["id"] for pane in panes} == {"pr_sweep_followups_pane"}
+    pane = panes[-1]
+    assert pane["payload"]["title"] == "Follow-ups"
+    assert "11:00" in text_of(pane)
+    assert "13:00" in text_of(pane)
+    assert "aws: nothing due" in text_of(pane)
+    assert "sweep line" not in text_of(pane)
+    assert any(b["kind"] == "action" and b["method"] == "pr_sweep.followups_run_now" for b in blocks_of(pane))
+
+
+def test_follow_up_job_pushes_no_row_to_any_session(follow_rig):
+    follow_rig.scheduler.start()
+
+    follow_rig.scheduler.tick()
+
+    assert follow_rig.pushes("home-pane")
+    assert follow_rig.pushes("row-column") == []
+
+
+def test_a_failed_follow_up_run_notifies_under_its_own_title_and_keeps_its_own_status(follow_rig):
+    follow_rig.outcome = RuntimeError("source exploded")
+    follow_rig.scheduler.start()
+
+    follow_rig.scheduler.tick()
+
+    (notice,) = follow_rig.notifies()
+    assert notice["title"] == "Follow-ups run failed"
+    assert "source exploded" in follow_rig.status()["error"]
+    assert follow_rig.pushes("home-pane")[-1]["payload"]["title"] == "Follow-ups"
+
+
+def test_a_follow_up_status_file_that_cannot_be_saved_is_reported_under_its_own_title(tmp_path):
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file where the state dir should be")
+    rig = FollowRig(blocked)
+    rig.scheduler.start()
+
+    rig.scheduler.tick()
+
+    assert any(notice["title"] == "Follow-ups cannot save its status" for notice in rig.notifies())
