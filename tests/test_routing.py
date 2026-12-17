@@ -151,3 +151,9 @@ def test_unknown_mergeability_is_ready_only_if_it_was_ready_last_run():
     pr = make_pr(mergeable="UNKNOWN")
     assert route(pr, [], [], [], True, CI_ROUNDS)[0] == "ready"
     assert route(pr, [], [], [], False, CI_ROUNDS) == ("wait", "mergeability unknown")
+
+
+def test_my_own_comment_needs_no_action_whatever_the_case_of_my_login():
+    items, commenters = feedback(make_pr(notes=[note("c-mine", author="Me-Dev")]), ME, IGNORE)
+    assert items == []
+    assert commenters == []

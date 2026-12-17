@@ -22,7 +22,7 @@ def _fresh_notes(pr: Pr, account: str, ignore_logins: list[str]) -> list[Note]:
         note
         for note in pr.notes
         if note.state != "APPROVED"
-        and note.author != account
+        and note.author.lower() != account.lower()
         and not is_bot(note.author, ignore_logins)
         and note.body.strip()
         and note.at > pr.committed
