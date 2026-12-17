@@ -295,7 +295,8 @@ def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
             ctx.state[f"review:{review.url}"] = [review.sha]
             ctx.state.pop(f"review-wait:{review.url}", None)
         ctx.state[lines_key(profile)] = [
-            *ctx.state.get(lines_key(profile), []), *(f"{review.url}: opened a review session" for review in due),
+            *ctx.state.get(lines_key(profile), []),
+            *(f"{review.url}: opened a review session" for review in due),
         ]
         save_state(ctx.state_dir, ctx.state)
     except Failed as error:
@@ -356,7 +357,8 @@ def ready_urls(ctx: Context, profile: str) -> list[str]:
 def send_group(ctx: Context, title: str, where: str, members: list[str], scope: str) -> None:
     state = ctx.state
     changed = [
-        profile for profile in members
+        profile
+        for profile in members
         if profile not in ctx.partial and ready_urls(ctx, profile) != sorted(state.get(ready_key(profile), []))
     ]
     lines = [line for profile in members for line in state.get(lines_key(profile), [])]
@@ -370,8 +372,10 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
             would(ctx, where, title, session)
             return
         text = message_text(
-            ctx, [*lines, *(f"{url}: red CI after {ctx.cfg.ci_rounds} rounds, needs you" for url, _ in capped)],
-            members, changed=bool(changed),
+            ctx,
+            [*lines, *(f"{url}: red CI after {ctx.cfg.ci_rounds} rounds, needs you" for url, _ in capped)],
+            members,
+            changed=bool(changed),
         )
         text = text if session else f"{INBOX.format(scope=scope)}\n\n{text}"
         handed_over(launcher.deliver(where, title, ctx.state_dir, text, inbox), inbox)

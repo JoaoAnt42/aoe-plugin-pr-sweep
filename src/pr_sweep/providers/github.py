@@ -70,12 +70,22 @@ def moment(node: Any, key: str) -> datetime:
 
 def note_of(item: Any, kind: str) -> Note:
     author = item["author"]
-    login, person = ("ghost", True) if author is None else (
-        typed(author, str, "login"), typed(author, str, "__typename") == "User",
+    login, person = (
+        ("ghost", True)
+        if author is None
+        else (
+            typed(author, str, "login"),
+            typed(author, str, "__typename") == "User",
+        )
     )
     return Note(
-        typed(item, str, "id"), kind, login, item.get("state", ""), typed(item, str, "body"),
-        moment(item, "createdAt"), person,
+        typed(item, str, "id"),
+        kind,
+        login,
+        item.get("state", ""),
+        typed(item, str, "body"),
+        moment(item, "createdAt"),
+        person,
     )
 
 
@@ -103,13 +113,17 @@ def read_pr(node: Any) -> Pr:
         typed(node, str, "reviewDecision")
     cross = typed(node, bool, "isCrossRepository")
     return Pr(
-        typed(node, str, "url"), typed(node, int, "number"), decision,
-        typed(node, str, "headRefOid"), typed(node, str, "headRefName"),
+        typed(node, str, "url"),
+        typed(node, int, "number"),
+        decision,
+        typed(node, str, "headRefOid"),
+        typed(node, str, "headRefName"),
         moment(commit, "committedDate"),
         [typed(item, str, "id") for item in threads["nodes"] if not typed(item, bool, "isResolved")],
         notes_of(node, "comment") + notes_of(node, "review"),
         None if rollup is None else typed(rollup, str, "state"),
-        typed(node, str, "title"), typed(node, str, "mergeable"),
+        typed(node, str, "title"),
+        typed(node, str, "mergeable"),
         head_repo=head_repo_of(node) if cross else None,
     )
 
@@ -122,7 +136,8 @@ def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str
     token = token or gh_token(repo, cfg)
     search = f"repo:{repo.name} is:pr is:open {qualifier}{repo.gh_account}"
     result = run(
-        [cfg.gh_path, "api", "graphql", "-f", f"query={query}", "-f", f"q={search}"], env=gh_env(token),
+        [cfg.gh_path, "api", "graphql", "-f", f"query={query}", "-f", f"q={search}"],
+        env=gh_env(token),
     )
     if result.returncode:
         raise Failed(reason(result))
@@ -150,11 +165,13 @@ def review_votes(node: Any) -> list[tuple[str, str, str | None]]:
     votes = []
     for item in connection["nodes"]:
         author, commit = item["author"], item["commit"]
-        votes.append((
-            "ghost" if author is None else typed(author, str, "login"),
-            typed(item, str, "state"),
-            None if commit is None else typed(commit, str, "oid"),
-        ))
+        votes.append(
+            (
+                "ghost" if author is None else typed(author, str, "login"),
+                typed(item, str, "state"),
+                None if commit is None else typed(commit, str, "oid"),
+            )
+        )
     return votes
 
 
@@ -172,7 +189,11 @@ def reviewed_on_head(votes: list[tuple[str, str, str | None]], account: str, sha
 
 
 def review_skip(
-    account: str, draft: bool, bot: bool, votes: list[tuple[str, str, str | None]], sha: str,  # noqa: FBT001
+    account: str,
+    draft: bool,  # noqa: FBT001
+    bot: bool,  # noqa: FBT001
+    votes: list[tuple[str, str, str | None]],
+    sha: str,
 ) -> str | None:
     if draft:
         return "draft"
@@ -196,8 +217,13 @@ def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
     if head is not None:
         typed(head, str, "nameWithOwner")
     author = node["author"]
-    login, typename = ("ghost", "User") if author is None else (
-        typed(author, str, "login"), typed(author, str, "__typename"),
+    login, typename = (
+        ("ghost", "User")
+        if author is None
+        else (
+            typed(author, str, "login"),
+            typed(author, str, "__typename"),
+        )
     )
     votes = review_votes(node)
     skip = review_skip(repo.gh_account, draft, typename == "Bot" or is_bot(login, cfg.ignore_logins), votes, sha)

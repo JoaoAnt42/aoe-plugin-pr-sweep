@@ -15,13 +15,17 @@ REVIEW_LIMIT = 100
 APPROVING_VOTES = (5, 10)
 REJECTING_VOTES = (-5, -10)
 MERGE_STATES = {
-    "succeeded": "MERGEABLE", "conflicts": "CONFLICTING", "queued": "UNKNOWN", "notSet": "UNKNOWN", None: "UNKNOWN",
+    "succeeded": "MERGEABLE",
+    "conflicts": "CONFLICTING",
+    "queued": "UNKNOWN",
+    "notSet": "UNKNOWN",
+    None: "UNKNOWN",
 }
 
 
 def summary(text: str) -> str:
     text = one_line(text)
-    return text if len(text) <= SUMMARY_WIDTH else text[:SUMMARY_WIDTH - 3] + "..."
+    return text if len(text) <= SUMMARY_WIDTH else text[: SUMMARY_WIDTH - 3] + "..."
 
 
 def repo_name(repo: Repo) -> str:
@@ -62,8 +66,19 @@ def az_user(repo: Repo) -> str:
 
 def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[str], list[Item]]:
     answer = az_json(
-        repo, "devops", "invoke", "--area", "git", "--resource", "pullRequestThreads", "--api-version", "7.1",
-        "--route-parameters", f"project={repo.project}", f"repositoryId={repo_name(repo)}", f"pullRequestId={number}",
+        repo,
+        "devops",
+        "invoke",
+        "--area",
+        "git",
+        "--resource",
+        "pullRequestThreads",
+        "--api-version",
+        "7.1",
+        "--route-parameters",
+        f"project={repo.project}",
+        f"repositoryId={repo_name(repo)}",
+        f"pullRequestId={number}",
     )
     open_ids, items = [], []
     for thread in typed(answer, list, "value"):
@@ -77,14 +92,20 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[s
         last = comments[-1]
         author = last.get("author") or {}
         login, name = author.get("uniqueName") or "", author.get("displayName") or ""
-        if (login and login.lower() == user.lower()) or is_bot(login, cfg.ignore_logins) or name.lower().endswith(
-            f"build service ({org_name(repo).lower()})",
+        if (
+            (login and login.lower() == user.lower())
+            or is_bot(login, cfg.ignore_logins)
+            or name.lower().endswith(
+                f"build service ({org_name(repo).lower()})",
+            )
         ):
             continue
-        items.append(Item(
-            f"thread:{thread_id}:{typed(last, int, 'id')}",
-            f"thread by {name or login}: {summary(last.get('content') or '')}",
-        ))
+        items.append(
+            Item(
+                f"thread:{thread_id}:{typed(last, int, 'id')}",
+                f"thread by {name or login}: {summary(last.get('content') or '')}",
+            )
+        )
     return open_ids, items
 
 
@@ -122,19 +143,43 @@ def read_ado_pr(repo: Repo, cfg: Config, user: str, node: Any, url: str) -> Pr:
     items += [Item(f"vote:{who}:{vote}", f"vote {vote} by {who}") for who, vote in votes if vote < 0]
     rollup, squash = ado_policies(repo, number)
     decision = (
-        "CHANGES_REQUESTED" if any(vote < 0 for _, vote in votes)
-        else "APPROVED" if any(vote in APPROVING_VOTES for _, vote in votes) else None
+        "CHANGES_REQUESTED"
+        if any(vote < 0 for _, vote in votes)
+        else "APPROVED"
+        if any(vote in APPROVING_VOTES for _, vote in votes)
+        else None
     )
     return Pr(
-        url, number, decision, sha, branch, EPOCH, open_ids, [], rollup, title,
-        MERGE_STATES.get(node.get("mergeStatus"), "UNMERGEABLE"), items, squash,
+        url,
+        number,
+        decision,
+        sha,
+        branch,
+        EPOCH,
+        open_ids,
+        [],
+        rollup,
+        title,
+        MERGE_STATES.get(node.get("mergeStatus"), "UNMERGEABLE"),
+        items,
+        squash,
     )
 
 
 def read_ado(repo: Repo, creator: str | None, top: int | None = None) -> list[Any]:
     listed = az_json(
-        repo, "repos", "pr", "list", "--project", repo.project, "--repository", repo_name(repo),
-        *(["--creator", creator] if creator else []), *(["--top", str(top)] if top else []), "--status", "active",
+        repo,
+        "repos",
+        "pr",
+        "list",
+        "--project",
+        repo.project,
+        "--repository",
+        repo_name(repo),
+        *(["--creator", creator] if creator else []),
+        *(["--top", str(top)] if top else []),
+        "--status",
+        "active",
     )
     if type(listed) is not list:
         raise Failed("the answer is not a list of PRs")
@@ -189,6 +234,8 @@ def list_others(repo: Repo, cfg: Config, user: str | None = None) -> tuple[list[
     user = user or az_user(repo)
     listed = read_ado(repo, None, REVIEW_LIMIT)
     reviews, failures, _ = collect(
-        listed, lambda node: pr_url(repo, node), lambda node, url: read_ado_review(cfg, user, node, url or ""),
+        listed,
+        lambda node: pr_url(repo, node),
+        lambda node, url: read_ado_review(cfg, user, node, url or ""),
     )
     return reviews, failures

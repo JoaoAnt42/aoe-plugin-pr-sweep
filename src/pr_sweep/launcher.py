@@ -176,8 +176,21 @@ def launch(profile: str, title: str, path: Path, text: str, ctx: Ctx) -> bool:
         raise Failed(f"cannot write {kickoff}: {error}") from error
     prompt = f"Read {kickoff} and execute it. Follow its instructions exactly. Start now."
     added = run(
-        ["aoe", "add", str(path), "-p", profile, "--tool", "claude", "--title", title,
-         "--trust-hooks", "--launch", "--prompt", prompt],
+        [
+            "aoe",
+            "add",
+            str(path),
+            "-p",
+            profile,
+            "--tool",
+            "claude",
+            "--title",
+            title,
+            "--trust-hooks",
+            "--launch",
+            "--prompt",
+            prompt,
+        ],
     )
     if added.returncode:
         return _refuse(ctx, f"launch failed: {_reason(added)}")
