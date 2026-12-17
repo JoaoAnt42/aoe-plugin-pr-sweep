@@ -46,7 +46,7 @@ def _recent(lines: list[str]) -> tuple[list[str], int]:
     shown: list[str] = []
     used = 0
     for line in reversed(lines[-PANE_LINES:]):
-        cut = line if len(line) <= PANE_LINE_CHARS else line[: PANE_LINE_CHARS - 3] + "..."
+        cut = _clip(line, PANE_LINE_CHARS)
         used += len(cut.encode())
         if used > PANE_TEXT_BYTES:
             break

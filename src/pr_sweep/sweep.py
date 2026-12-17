@@ -43,6 +43,7 @@ class Context:
     state_dir: Path
     state: dict[str, list[str]]
     launch: Ctx
+    stop: Callable[[], bool]
     lines: list[str] = field(default_factory=list)
     failures: int = 0
     tokens: dict[str, str | None] = field(default_factory=dict)
@@ -50,7 +51,6 @@ class Context:
     ready: dict[str, list[tuple[Pr, Repo]]] = field(default_factory=dict)
     capped: dict[str, list[tuple[str, list[str]]]] = field(default_factory=dict)
     partial: set[str] = field(default_factory=set)
-    stop: Callable[[], bool] = lambda: False
 
     def say(self, line: str) -> None:
         self.lines.append(line)
@@ -439,7 +439,7 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
     except Failed as error:
         return RunResult([*lines, str(error)], 1)
     launch = Ctx(state_dir=state_dir / "kickoffs")
-    ctx = Context(cfg, state_dir, state, launch, lines, partial=set(cfg.partial_profiles), stop=stop)
+    ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles))
     passes = [(sweep_repo, repo) for repo in cfg.repos if repo.sweep]
     passes += [(review_repo, repo) for repo in cfg.repos if repo.review]
     for step, repo in passes:

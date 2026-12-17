@@ -168,11 +168,9 @@ def _load_repos(raw: Any, cfg: Config) -> None:
 
 def load(settings: dict[str, Any]) -> Config:
     defaults = Config()
+    low, high = FREQUENCY_BOUNDS
     cfg = Config(
-        frequency_minutes=min(
-            max(FREQUENCY_BOUNDS[0], _count(settings.get("frequency_minutes"), defaults.frequency_minutes)),
-            FREQUENCY_BOUNDS[1],
-        ),
+        frequency_minutes=min(max(low, _count(settings.get("frequency_minutes"), defaults.frequency_minutes)), high),
         dry_run=_flag(settings.get("dry_run"), default=defaults.dry_run),
         inbox_mode=settings["inbox_mode"] if settings.get("inbox_mode") in INBOX_MODES else defaults.inbox_mode,
         inbox_profile=_text(settings.get("inbox_profile")) or defaults.inbox_profile,
