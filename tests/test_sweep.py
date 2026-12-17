@@ -602,7 +602,8 @@ def test_existing_session_gets_the_kickoff_by_title(h, profile, label, sessions,
         send = h.sends()[0]
         assert send[:5] == ["aoe", "send", "-p", profile, target]
         assert url in send[-1]
-        assert "check the spacing" in send[-1]
+        assert "comment by rev-a" in send[-1]
+        assert "check the spacing" not in send[-1]
         assert set(h.snapshot()[url]) == {"c-289"}
 
 
@@ -1930,7 +1931,8 @@ def test_a_live_session_at_the_prs_worktree_path_gets_the_feedback_when_none_has
         assert len(h.sends()) == 1
         assert h.sends()[0][:5] == ["aoe", "send", "-p", "work", target]
         assert url in h.sends()[0][-1]
-        assert "check the spacing" in h.sends()[0][-1]
+        assert "comment by rev-a" in h.sends()[0][-1]
+        assert "check the spacing" not in h.sends()[0][-1]
         assert h.snapshot()[url] == ["c-1"]
 
 
