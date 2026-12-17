@@ -10,7 +10,7 @@ from typing import NamedTuple
 from unittest import mock
 from urllib.parse import quote
 
-from pr_sweep import config, launcher, sweep
+from pr_sweep import config, launcher, proc, sweep
 from pr_sweep.config import Config, Repo
 from pr_sweep.providers import ado, github
 
@@ -384,6 +384,10 @@ class Fake:
         self.az_user_fail = {}
         self.branch_remotes = {}
         self.fetch_filter = ""
+        self.shell = {}
+        self.shell_calls = []
+        self.delivered = []
+        self.list_fail = set()
 
     def titles(self):
         return {item["id"]: item["title"] for group in self.sessions.values() for item in group}
@@ -393,7 +397,7 @@ class Fake:
         if cmd[0] == "git" and cmd[1] != "-C" and cwd is not None:
             cmd = ["git", "-C", str(cwd), *cmd[1:]]
         self.calls.append((cmd, env))
-        if cmd[:2] == ["sh", "-c"]:
+        if cmd[:2] == ["sh", "-c"] and cmd[2] not in self.shell:
             self.gate_calls.append((cmd, timeout))
             return done(*self.gate_result)
         if cmd[:4] == [GH, "auth", "token", "-u"] and len(cmd) == 5:
@@ -417,17 +421,23 @@ class Fake:
                 return done(0, answer if isinstance(answer, str) else json.dumps(answer))
         elif cmd[0] == "az":
             return self.az(cmd, env, timeout)
+        elif cmd[:2] == ["sh", "-c"] and len(cmd) == 3 and cmd[2] in self.shell:
+            self.shell_calls.append((cmd[2], str(cwd), timeout))
+            return done(*self.shell[cmd[2]])
         elif cmd[:5] == ["aoe", "list", "--json", "--all", "-p"] and len(cmd) == 6:
             if self.list_script:
                 return done(*self.list_script.pop(0))
+            if cmd[5] in self.list_fail:
+                return done(1, "", self.fail_text)
             if self.list_result:
                 return done(*self.list_result)
             return done(0, json.dumps([s for group in self.sessions.values() for s in group]))
         elif cmd[:3] == ["aoe", "session", "capture"]:
             return self.capture(cmd)
         elif cmd[:3] == ["aoe", "send", "-p"] and len(cmd) == 7 and cmd[5] == "--":
-            self.state_at_launch.append(self.h.snapshot() if self.h.state.exists() else None)
+            self.state_at_launch.append(self.h.launch_snapshot())
             rc = self.send_rc if not self.fail_ids or cmd[4] in self.fail_ids else 0
+            self.delivered.append((self.titles().get(cmd[4], cmd[4]), cmd[-1]))
             return done(rc, self.fail_text if rc else "", self.fail_text if rc else "")
         elif cmd[:2] == ["aoe", "add"]:
             return self.add(cmd)
@@ -479,12 +489,13 @@ class Fake:
 
     def add(self, cmd):
         path, profile, title, prompt = cmd[2], option(cmd, "-p"), option(cmd, "--title"), option(cmd, "--prompt")
-        self.state_at_launch.append(self.h.snapshot() if self.h.state.exists() else None)
+        self.state_at_launch.append(self.h.launch_snapshot())
         named = re.match(r"Read (\S+) and execute it", prompt or "")
         kickoff = Path(named.group(1)) if named else Path("/nonexistent")
         text = kickoff.read_text() if kickoff.is_file() else ""
         self.kickoffs[title] = text
         self.kickoff_log.append((title, text))
+        self.delivered.append((title, text))
         self.launch_log.append(Launch(path, title, kickoff, profile, prompt, cmd))
         if self.add_rc and (not self.fail_titles or title in self.fail_titles):
             return done(self.add_rc, self.fail_text, self.fail_text)
@@ -786,6 +797,12 @@ class Harness:
     def snapshot(self):
         return Strict(json.loads(self.state.read_text())) if self.state.exists() else Strict()
 
+    def launch_snapshot(self):
+        try:
+            return self.snapshot() if self.state.exists() else None
+        except ValueError:
+            return None
+
     def state_text(self):
         return self.state.read_text() if self.state.exists() else ""
 
@@ -882,3 +899,63 @@ class Harness:
             f"worktree {existing}\nHEAD {'0' * 40}\nbranch refs/heads/{branch}\n\n"
         )
         return existing
+
+
+class FollowHarness(Harness):
+    def __init__(self, root):
+        super().__init__(root)
+        self.followups_file = self.state_dir / "followups.json"
+        self.sources = []
+        self.follow_lines = []
+        self.follow_extra = {}
+        self.follow_dry_run = False
+        self.sweep_dry_run = False
+
+    def add_source(self, name, items=(), *, profile="work", gate="", rc=0, out=None, err="", where=None):
+        path = where or self.checkouts / name
+        path.mkdir(parents=True, exist_ok=True)
+        command = f"{name}-source"
+        self.sources.append(config.Source(name, profile, path, command, gate))
+        self.fake.shell[command] = (rc, json.dumps(list(items)) if out is None else out, err)
+        if gate.strip():
+            self.fake.shell[gate] = (0, "", "")
+        return path
+
+    def set_output(self, name, items=(), *, rc=0, out=None, err=""):
+        self.fake.shell[f"{name}-source"] = (rc, json.dumps(list(items)) if out is None else out, err)
+
+    def follow_config(self):
+        return Config(
+            followups=list(self.sources),
+            followup_lines=list(self.follow_lines),
+            followup_dry_run=self.follow_dry_run,
+            dry_run=self.sweep_dry_run,
+            **self.follow_extra,
+        )
+
+    def run_followups(self, stop=None):
+        from pr_sweep import followups
+
+        cfg = self.follow_config()
+        with ExitStack() as stack:
+            for module in (proc, config, launcher, followups):
+                stack.enter_context(mock.patch.object(module, "run", self.fake.run, create=True))
+            stack.enter_context(mock.patch("time.sleep"))
+            try:
+                self.result = followups.run_once(cfg, self.state_dir, stop or (lambda: False))
+            except Exception:
+                raise AssertionError(traceback.format_exc()) from None
+        self.lines = list(self.result.lines)
+        self.out = "\n".join(self.lines)
+        assert self.fake.unexpected == []
+        return 1 if self.result.failures else 0
+
+    def write_followups(self, data):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.followups_file.write_text(data if isinstance(data, str) else json.dumps(data))
+
+    def sent_state(self):
+        return json.loads(self.followups_file.read_text())
+
+    def texts(self, title):
+        return [text for name, text in self.fake.delivered if name == title]

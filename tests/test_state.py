@@ -98,3 +98,22 @@ def test_prune_drops_closed_pr_keys_and_unknown_profile_keys():
         "review:" + URL: ["rv-1"],
         "review-wait:" + URL: ["w-1"],
     }
+
+
+def test_a_named_state_file_loads_and_saves_apart_from_the_pr_sweep_state(tmp_path):
+    followups = {"aws:1": ["Now\u0000check the error rate"]}
+    save_state(tmp_path, PR_SWEEP_STATE)
+    assert load_state(tmp_path, "followups.json") == {}
+    save_state(tmp_path, followups, "followups.json")
+    assert load_state(tmp_path, "followups.json") == followups
+    assert load_state(tmp_path) == PR_SWEEP_STATE
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["followups.json", "state.json"]
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", '{"aws:1": [1]}'])
+def test_a_named_state_file_that_is_not_a_map_of_string_lists_fails_naming_that_file(tmp_path, text):
+    path = tmp_path / "followups.json"
+    path.write_text(text)
+    with pytest.raises(Failed, match=r"followups\.json"):
+        load_state(tmp_path, "followups.json")
+    assert path.read_text() == text
