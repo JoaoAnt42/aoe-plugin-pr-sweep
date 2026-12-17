@@ -7,7 +7,7 @@ from pr_sweep.models import Item, Note, Pr, Review
 from pr_sweep.providers import is_bot, summary
 
 BAD_CHECKS = ("FAILURE", "ERROR")
-URL_PREFIXES = ("review:", "review-wait:")
+URL_PREFIXES = ("review:", "review-wait:", "review-held:")
 
 
 def _fresh_notes(pr: Pr, account: str, ignore_logins: list[str]) -> list[Note]:
@@ -84,6 +84,8 @@ def route(  # noqa: PLR0913, PLR0917
 
 
 def review_due(review: Review, state: dict[str, list[str]]) -> bool:
+    if f"review-held:{review.url}" in state and review.skip in (None, "reviewed by me on this head"):
+        return True
     saved = state.get(f"review:{review.url}")
     return review.skip is None and (not saved or review.sha != saved[0])
 
