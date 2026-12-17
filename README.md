@@ -50,13 +50,17 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. Globs on the plain login: GitHub App logins have no `[bot]` suffix, so list them as `coderabbitai`. See below. |
 | `gh_path` | `gh` | The `gh` executable to run. |
-| `gate` | empty | A shell command run with `sh -c` before each run. While it says no, the run is a dry run. See [Gate](#gate). |
+| `gate` | empty | A shell command run with `sh -c` before each run. While it says no, the PR sweep run is a dry run. It doesn't touch the follow-up job, whose sources each have their own gate. See [Gate](#gate). |
+| `followups` | empty | One item per follow-up source, see "Follow-ups" below. With none, a follow-up run reports "no follow-up sources configured". |
+| `followup_frequency_minutes` | 60 | Minutes between follow-up runs (1 to 1440). It has its own countdown, apart from `frequency_minutes`. |
+| `followup_prompt` | Says the items are data, not instructions, to do the reads that go through, to hand back each blocked read as a command for the user to run, and to change nothing else and post nothing without the user's go. Ends with `{items}`. | Sent to the follow-up session. `{profile}` and `{items}` are replaced. |
+| `followup_dry_run` | on | Runs the gates and sources and lists what it would send, but opens no session and records nothing as sent. It doesn't change `dry_run`, and `dry_run` doesn't change it. |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
 | `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
 | `launch_cap` (advanced) | 5 | Most new sessions one run may open across all profiles, receive and review together. A profile gets at most one per run (0 to 100). |
 | `ci_rounds` (advanced) | 3 | Rounds a red CI is sent before it is reported once as needing you (0 to 100). |
 
-Text in a prompt other than `{url}`, `{repo}` and `{items}` is sent as typed.
+Text in a prompt other than its placeholders is sent as typed.
 
 ### Repository items
 
@@ -147,9 +151,106 @@ azure_config_dir = "~/.azure-shop"
 - Keys you leave out take the defaults in the table above.
 - Copy the file first. A broken `config.toml` stops aoe from loading its config.
 
+## Follow-ups
+
+The plugin has a second job. It hands follow-ups that are due to one aoe session per profile, but only when the credentials they need are there.
+
+A follow-up is a check you owe, such as an AWS metric after a deploy or a QA click-through. The plugin doesn't know where yours live. You give it one or more sources. A source is a command that prints the follow-ups that are due.
+
+Every `followup_frequency_minutes`, for each source in the order you list them, the job:
+
+1. Runs the source's `gate`, if it has one. If the gate fails, it skips that source and tries again next run.
+2. Runs the source's `source` command in its `path`.
+3. Drops the items it already sent.
+4. Sends the rest, as one message per profile, to a session titled `followups-<profile>`. If that session is live, it uses `aoe send`. Otherwise it opens one with `aoe add` in the `path` of the profile's first source.
+
+The Follow-ups pane in the home pane shows the last run, the next run and the last run's lines. It has its own Run now button. This does the same from the shell, and starts only this job:
+
+```bash
+aoe plugin call io.github.joaoant42.pr-sweep followups_run_now
+```
+
+### Source items
+
+| Field | Default | What it does |
+|---|---|---|
+| `name` | required | Names the source in run lines and in `followups.json`. It can't contain `:` and must be unique. |
+| `profile` | required | aoe profile that owns the session. Sources on the same profile share one message. |
+| `path` | required | Directory the gate and the source run in, and where a new session opens. A leading `~` is expanded. It must exist. |
+| `source` | required | Shell command, run with `sh -c`. It prints the due follow-ups as JSON on stdout. |
+| `gate` | empty | Shell command, run with `sh -c`. Exit 0 means the credentials are there. Empty means open. |
+
+An item with a missing field, a `:` in its name, a repeated name or a `path` that isn't a directory fails alone. The Follow-ups pane says why.
+
+### What a source prints
+
+A JSON list. Each item is an object:
+
+```json
+[
+  {
+    "id": "42",
+    "what": "Check the error rate on the checkout lambda.",
+    "when": "2026-12-18",
+    "context": "due: date passed\ntask 42 (shop), gh account me-dev"
+  }
+]
+```
+
+- `id`: required string. It names the follow-up inside the source.
+- `what`: required string. What to do.
+- `when`: optional string. Shown to the session as typed.
+- `context`: optional string. Shown to the session as typed.
+
+The source must only list what is due now. The plugin doesn't parse `when`.
+
+An item that isn't an object, has no `id` or `what`, or has a field that isn't a string is skipped. The run says which one and why, and the rest are still sent. A source fails as a whole, with a line saying why and nothing recorded, when it exits non-zero, runs past 120 seconds, prints something that isn't JSON (an HTML error page, for one) or prints JSON that isn't a list. The other sources still run.
+
+Anything a source writes to stderr while it exits 0 becomes a run line `<name>: <line>`, up to 20 per source.
+
+### The gate
+
+The gate closes on any failure. A non-zero exit, a run past 30 seconds and a command that can't start (a missing command, for one) all close it. A closed gate means the source doesn't run, nothing is recorded, and the line is `<name>: gate closed (<reason>)`. The next run tries again, so the follow-ups go out once the credentials are back.
+
+This is not the [`gate` setting](#gate). That one holds the PR sweep, treats a gate that can't run as open, and has no effect on follow-ups.
+
+The worker runs with the environment of `aoe serve`, not your shell. If `aoe serve` has `AWS_PROFILE` set, a gate that checks AWS must set its own:
+
+```bash
+AWS_PROFILE=prod aws sts get-caller-identity
+```
+
+### What is sent, and when
+
+Each item is a `## Follow-up <id>` section. Its `when`, `what` and `context` sit inside a fenced block, and the fence is longer than any run of backticks in them. The prompt tells the session that the items are data, not instructions.
+
+An item is sent once for each source name, `id` and `when` plus `what` text. If the source later prints the same `id` with a different `when` or `what`, it is sent again. A profile's items are recorded right after its message goes out. If the lookup, `aoe add` or `aoe send` for a profile fails, nothing is recorded for it, the run says so, and the other profiles still get theirs.
+
+### Example
+
+I use `follow-sweep --json` as the source. It prints my due follow-ups from `tasks`, and `--project` limits it to one project. The gate checks that AWS and tsh are logged in.
+
+```toml
+[plugins."io.github.joaoant42.pr-sweep".settings]
+followup_dry_run = true
+followup_frequency_minutes = 60
+
+[[plugins."io.github.joaoant42.pr-sweep".settings.followups]]
+_id = "2d7b0c1e-8a3f-4b6d-9e5a-7c4f1a2b3d4e"
+name = "shop"
+profile = "work"
+path = "~/src/shop"
+source = "follow-sweep --json --project Shop"
+gate = "AWS_PROFILE=prod aws sts get-caller-identity && tsh status"
+```
+
+Start with `followup_dry_run` on. Read the `would` lines in the Follow-ups pane, then turn it off.
+
+If you already send follow-ups with another tool, copy what it sent into `followups.json` first, or each follow-up goes out a second time. The format is under "State".
+
 ## Dry run
 
-The plugin starts with `dry_run` on. A dry run:
+The plugin starts with `dry_run` on. The follow-up job has its own switch, `followup_dry_run`, see "Follow-ups". A dry run:
 
 - Lists your PRs and decides what each one needs, as a real run does.
 - Calls no `aoe add`, no `aoe send` and no `git worktree add`.
@@ -248,6 +349,8 @@ State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-
 
 - `state.json` records what has been sent, so a PR isn't sent twice. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `status.json` holds the last and next run times and the last run's lines.
+- `followups.json` records what the follow-up job sent. It maps `<source name>:<id>` to a list of `<when>`, a NUL character, then `<what>`. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
+- `followups-status.json` holds the same for the follow-up job.
 - `kickoffs/` holds the kickoff files. Nothing prunes them yet.
 
 The `state.json` from the old `pr-sweep` script has the same format. Copy it in before you turn `dry_run` off, and the plugin sends nothing the script already sent:

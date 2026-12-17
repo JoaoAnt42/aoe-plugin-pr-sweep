@@ -96,8 +96,8 @@ def review_due(review: Review, state: dict[str, list[str]]) -> bool:
     return review.skip is None and (not saved or review.sha != saved[0])
 
 
-def load_state(state_dir: Path) -> dict[str, list[str]]:
-    path = state_dir / "state.json"
+def load_state(state_dir: Path, name: str = "state.json") -> dict[str, list[str]]:
+    path = state_dir / name
     try:
         state = json.loads(path.read_text())
     except FileNotFoundError:
@@ -107,12 +107,12 @@ def load_state(state_dir: Path) -> dict[str, list[str]]:
     if not isinstance(state, dict) or not all(
         isinstance(ids, list) and all(isinstance(item, str) for item in ids) for ids in state.values()
     ):
-        raise Failed(f"{path} must map PR urls to lists of ids")
+        raise Failed(f"{path} must map keys to lists of ids")
     return state
 
 
-def save_state(state_dir: Path, state: dict[str, list[str]]) -> None:
-    path = state_dir / "state.json"
+def save_state(state_dir: Path, state: dict[str, list[str]], name: str = "state.json") -> None:
+    path = state_dir / name
     pending = path.with_name(path.name + ".tmp")
     try:
         state_dir.mkdir(parents=True, exist_ok=True)

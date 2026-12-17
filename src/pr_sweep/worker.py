@@ -6,7 +6,6 @@ reads one response per line on stdout. The worker exits cleanly on EOF.
 
 from __future__ import annotations
 
-import importlib
 import itertools
 import json
 import os
@@ -18,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from pr_sweep import config, sweep
+from pr_sweep import config, followups, sweep
 from pr_sweep.errors import NoHostReply
 from pr_sweep.rpc import MethodNotFoundError, error_response, result_response
 from pr_sweep.scheduler import (
@@ -81,11 +80,6 @@ def process_request(request: dict[str, Any]) -> dict[str, Any] | None:
     return result_response(msg_id, result)
 
 
-def _followup_run_once(cfg: config.Config, state: Path, stop: Callable[[], bool]) -> sweep.RunResult:
-    result: sweep.RunResult = importlib.import_module("pr_sweep.followups").run_once(cfg, state, stop)
-    return result
-
-
 def state_dir() -> Path:
     base = os.environ.get("XDG_STATE_HOME")
     return (Path(base) if base else Path.home() / ".local" / "state") / "aoe-pr-sweep"
@@ -100,7 +94,7 @@ class Runtime:
         state: Path | None = None,
         clock: Callable[[], datetime] = datetime.now,
         *,
-        followup_run_once: Callable[[config.Config, Path, Callable[[], bool]], sweep.RunResult] = _followup_run_once,
+        followup_run_once: Callable[[config.Config, Path, Callable[[], bool]], sweep.RunResult] = followups.run_once,
     ) -> None:
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
