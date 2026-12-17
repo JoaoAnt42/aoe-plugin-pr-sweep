@@ -1,14 +1,17 @@
 import subprocess
 
 
-def run(
-    cmd: list[str],
-    env: dict[str, str] | None = None,
-    cwd: str | None = None,
-    timeout: int = 60,
-) -> subprocess.CompletedProcess[str]:
+def run(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 60) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=cwd, timeout=timeout, check=False)  # noqa: S603
+        return subprocess.run(  # noqa: S603
+            cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout,
+            check=False,
+        )
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", f"timed out after {timeout}s")
     except OSError as error:
