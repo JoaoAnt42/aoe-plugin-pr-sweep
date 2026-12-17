@@ -142,9 +142,7 @@ def read_threads(ids: list[str], cfg: Config, token: str, account: str) -> list[
         return []
     found = typed(graphql(cfg, token, THREAD_QUERY, ids=ids), list, "nodes")
     return [
-        thread_of(thread_id, thread_authors(node, cfg), account)
-        for thread_id, node in zip(ids, found, strict=True)
-        if node is not None
+        thread_of(thread_id, thread_authors(node, cfg), account) for thread_id, node in zip(ids, found, strict=True)
     ]
 
 
@@ -159,7 +157,6 @@ def read_pr(node: Any, cfg: Config, token: str, account: str) -> Pr:
         typed(node, str, "reviewDecision")
     cross = typed(node, bool, "isCrossRepository")
     unresolved = [typed(item, str, "id") for item in threads["nodes"] if not typed(item, bool, "isResolved")]
-    notes = notes_of(node, "comment") + notes_of(node, "review")
     return Pr(
         typed(node, str, "url"),
         typed(node, int, "number"),
@@ -168,7 +165,7 @@ def read_pr(node: Any, cfg: Config, token: str, account: str) -> Pr:
         typed(node, str, "headRefName"),
         moment(commit, "committedDate"),
         read_threads(unresolved, cfg, token, account),
-        notes,
+        notes_of(node, "comment") + notes_of(node, "review"),
         None if rollup is None else typed(rollup, str, "state"),
         typed(node, str, "title"),
         typed(node, str, "mergeable"),

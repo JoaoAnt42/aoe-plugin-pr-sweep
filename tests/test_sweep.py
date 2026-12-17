@@ -768,6 +768,12 @@ GITHUB_ONE_PR = {
     "thread comments without nodes": in_lookup(lambda lookup: lookup["comments"].pop("nodes")),
     "thread author login not a string": first_lookup_author(lambda author: author.update(login=5)),
     "thread author __typename not a string": first_lookup_author(lambda author: author.update(__typename=None)),
+    "thread author not an object": in_lookup(lambda lookup: lookup["comments"]["nodes"][0].update(author="rev-a")),
+    "later thread author login not a string": in_lookup(
+        lambda lookup: lookup["comments"]["nodes"].append({"author": {"login": 5, "__typename": "User"}})
+    ),
+    "thread deleted before its lookup": in_first("reviewThreads", lambda thread: thread.update(_lookup=None)),
+    "thread lookup with fewer nodes than ids": set_to("_lookup_body", {"data": {"nodes": []}}),
 }
 GITHUB_DRAFTS = {
     "draft with more pages of comments": draft_with(lambda n: n["comments"]["pageInfo"].update(hasPreviousPage=True)),
@@ -1513,11 +1519,10 @@ def test_ado_receive_items_and_the_ready_rule(h):
         210: "wait: not approved (no review)",
         211: "wait: mergeability unknown",
         212: "wait: unresolved threads",
-        213: "wait: unresolved threads",
         215: "wait: not approved (no review)",
     }
     assert h.run(dry=True) == 0, h.out
-    for number in (201, 202, 203, 204):
+    for number in (201, 202, 203, 204, 213):
         lines = h.route_lines(shop_url(number))
         assert len(lines) == 1, h.out
         assert lines[0].split(" ", 1)[1].startswith("receive"), lines
@@ -1529,15 +1534,28 @@ def test_ado_receive_items_and_the_ready_rule(h):
     assert h.run() == 0, h.out
     reviewer_b = REV_B["uniqueName"]
     assert h.snapshot() == {
-        shop_url(201): ["thread:1:11", "thread:2:22", "thread:8:82"],
+        shop_url(201): ["thread:1:11", "thread:2:22", "thread:7:71", "thread:8:82", "thread:9:91"],
         shop_url(202): [f"vote:{reviewer_b}:-5"],
         shop_url(203): [f"vote:{reviewer_b}:-10"],
         shop_url(204): [f"ci:{ado_sha(204)}"],
+        shop_url(213): ["thread:1:131"],
         "ready:work": sorted(shop_url(number) for number in (205, 206, 207, 214)),
     }
     assert h.run() == 0, h.out
     assert h.route_lines(shop_url(202)) == [f"{shop_url(202)} wait: not approved (CHANGES_REQUESTED)"]
     assert h.route_lines(shop_url(204)) == [f"{shop_url(204)} wait: checks failure"]
+
+
+def test_an_ado_bot_thread_is_sent_once_and_a_bot_reply_does_not_send_it_again(h):
+    url = shop_url(401)
+    h.add_shop(prs=[ado_ready(401)])
+    h.fake.az_threads[401] = threads_answer(thread(1, [comment(11, person("ci-bot"))]))
+    assert h.run() == 0, h.out
+    assert h.snapshot()[url] == ["thread:1"]
+    h.fake.az_threads[401] = threads_answer(thread(1, [comment(11, person("ci-bot")), comment(12, person("linkbot"))]))
+    assert h.run() == 0, h.out
+    assert h.route_lines(url)[-1] == f"{url} ready"
+    assert len(h.adds()) == 1
 
 
 @pytest.mark.parametrize("status", ["failure", "rejectedByPolicy"])

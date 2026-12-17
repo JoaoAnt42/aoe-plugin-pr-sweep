@@ -426,6 +426,9 @@ class Fake:
                 body = bodies[thread_id]
                 return done(0, body if isinstance(body, str) else json.dumps(body))
         nodes = [None if known[i] is None else {"id": i, **known[i]} for i in ids]
+        missing = [{"type": "NOT_FOUND", "path": ["nodes", at]} for at, node in enumerate(nodes) if node is None]
+        if missing:
+            return done(1, json.dumps({"data": {"nodes": nodes}, "errors": missing}), "gh: Could not resolve to a node")
         return done(0, json.dumps({"data": {"nodes": nodes}}))
 
     def add(self, cmd):

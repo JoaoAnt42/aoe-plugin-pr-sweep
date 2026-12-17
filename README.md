@@ -77,7 +77,7 @@ The host, the Azure DevOps organization and the project come from the checkout's
 
 ### Bot review threads
 
-Bot threads don't block Ready to merge. They're still sent to the receive session, once, as `unresolved review thread by <login> (bot)`.
+Bot threads don't block Ready to merge. They're still sent to the receive session, once: on GitHub as `unresolved review thread by <login> (bot)`, on Azure DevOps as `thread by <name>: <first comment>`.
 
 A thread counts as opened by a bot when its first comment is by:
 
@@ -85,7 +85,7 @@ A thread counts as opened by a bot when its first comment is by:
 - A login that matches `ignore_logins`.
 - The organization's build service, on Azure DevOps.
 
-If a person other than you replies in the thread, it blocks again and is sent again. Top-level comments and reviews by bots still reach the receive session unless their login is in `ignore_logins`.
+If a person other than you replies in the thread, it blocks again and is sent again, marked `(bot, a person replied)` on GitHub. Top-level comments and reviews by bots still reach the receive session unless their login is in `ignore_logins`.
 
 ### `gh_path`
 

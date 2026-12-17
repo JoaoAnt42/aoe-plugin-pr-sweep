@@ -139,8 +139,8 @@ class FakeGh:
                 return subprocess.CompletedProcess(cmd, 0, token + "\n", "")
             return subprocess.CompletedProcess(cmd, 1, "", "no token")
         if cmd[1:3] == ["api", "graphql"] and "nodes(ids" in " ".join(cmd):
-            out = json.dumps(self.thread_answer(" ".join(cmd)))
-            return subprocess.CompletedProcess(cmd, 0, out, "")
+            answer = self.thread_answer(" ".join(cmd))
+            return subprocess.CompletedProcess(cmd, 1 if "errors" in answer else 0, json.dumps(answer), "")
         if cmd[1:3] == ["api", "graphql"]:
             out = self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
             return subprocess.CompletedProcess(cmd, 0, out, "")
@@ -159,7 +159,8 @@ class FakeGh:
         )
         ids = list(dict.fromkeys(thread_id for _, thread_id in asked))
         nodes = [None if known[i] is None else {"id": i, **known[i]} for i in ids]
-        return {"data": {"nodes": nodes}}
+        missing = [{"type": "NOT_FOUND", "path": ["nodes", at]} for at, node in enumerate(nodes) if node is None]
+        return {"data": {"nodes": nodes}, **({"errors": missing} if missing else {})}
 
     def graphql(self):
         return [(cmd, env) for cmd, env in self.calls if cmd[1:3] == ["api", "graphql"]]
@@ -289,10 +290,18 @@ def test_thread_authors_are_read_with_one_nodes_call_per_pr_that_has_unresolved_
     assert "PRRT_other" in second
 
 
-def test_a_deleted_thread_is_dropped_and_a_thread_without_a_known_author_is_the_blocking_ghost(gh, repo):
-    gh.answer = search_answer(
-        [pr_node(1, threads=[("PRRT_gone", False, None), ("PRRT_empty", False, []), ("PRRT_null", False, [None])])]
-    )
+def test_a_thread_deleted_before_its_lookup_fails_only_that_pr(gh, repo):
+    gh.answer = search_answer([pr_node(1, threads=[("PRRT_gone", False, None)]), pr_node(2)])
+
+    prs, failures, _ = github.list_mine(repo, Config(), TOKEN)
+
+    assert [pr.url for pr in prs] == [pr_url(WIDGETS, 2)]
+    assert len(failures) == 1
+    assert pr_url(WIDGETS, 1) in failures[0]
+
+
+def test_a_thread_without_a_known_author_is_the_blocking_ghost(gh, repo):
+    gh.answer = search_answer([pr_node(1, threads=[("PRRT_empty", False, []), ("PRRT_null", False, [None])])])
 
     prs, failures, _ = github.list_mine(repo, Config(), TOKEN)
 

@@ -80,25 +80,24 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[T
         if not comments or comments[0].get("commentType") == "system":
             threads.append(thread_of(thread_id, [], user))
             continue
-        names, authors = [], []
+        read = []
         for comment in comments:
             author = comment.get("author") or {}
             login, name = author.get("uniqueName") or "", author.get("displayName") or ""
-            names.append(name or login)
             bot = is_bot(login, cfg.ignore_logins) or name.lower().endswith(build_service)
-            authors.append((login or name, bot))
-        found = thread_of(thread_id, authors, user)
+            read.append((comment, login or name, name or login, bot))
+        found = thread_of(thread_id, [(key, bot) for _, key, _, bot in read], user)
         threads.append(found)
-        last = comments[-1]
         if not found.blocking:
-            items.append(
-                Item(f"thread:{thread_id}", f"thread by {names[0]}: {summary(comments[0].get('content') or '')}")
-            )
-        elif authors[-1][0].lower() != user.lower() and not authors[-1][1]:
+            comment, _, shown, _ = read[0]
+            items.append(Item(f"thread:{thread_id}", f"thread by {shown}: {summary(comment.get('content') or '')}"))
+            continue
+        comment, key, shown, _ = next(entry for entry in reversed(read) if not entry[3])
+        if key.lower() != user.lower():
             items.append(
                 Item(
-                    f"thread:{thread_id}:{typed(last, int, 'id')}",
-                    f"thread by {names[-1]}: {summary(last.get('content') or '')}",
+                    f"thread:{thread_id}:{typed(comment, int, 'id')}",
+                    f"thread by {shown}: {summary(comment.get('content') or '')}",
                 )
             )
     return threads, items

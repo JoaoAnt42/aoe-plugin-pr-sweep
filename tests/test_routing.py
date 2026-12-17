@@ -213,7 +213,10 @@ def test_a_bot_thread_a_person_replies_to_is_sent_again_under_a_new_item_id_and_
 
     kind, new = route(pr, items, ["t1"], [], False, CI_ROUNDS)
 
-    assert (kind, new) == ("receive", [Item("t1:person", "unresolved review thread by coderabbitai")])
+    assert (kind, new) == (
+        "receive",
+        [Item("t1:person", "unresolved review thread by coderabbitai (bot, a person replied)")],
+    )
     assert route(pr, items, ["t1", "t1:person"], [], False, CI_ROUNDS) == ("wait", "unresolved threads")
 
 

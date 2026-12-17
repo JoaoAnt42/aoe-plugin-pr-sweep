@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from pr_sweep.errors import Failed
-from pr_sweep.models import Item, Note, Pr, Review
+from pr_sweep.models import Item, Note, Pr, Review, Thread
 from pr_sweep.providers import is_bot, summary
 
 BAD_CHECKS = ("FAILURE", "ERROR")
@@ -22,6 +22,12 @@ def _fresh_notes(pr: Pr, account: str, ignore_logins: list[str]) -> list[Note]:
     ]
 
 
+def _thread_note(thread: Thread) -> str:
+    if not thread.blocking:
+        return " (bot)"
+    return " (bot, a person replied)" if thread.item_id != thread.id else ""
+
+
 def feedback(pr: Pr, account: str, ignore_logins: list[str]) -> tuple[list[Item], list[str]]:
     fresh = _fresh_notes(pr, account, ignore_logins)
     items: dict[str, Item] = {}
@@ -34,7 +40,7 @@ def feedback(pr: Pr, account: str, ignore_logins: list[str]) -> tuple[list[Item]
             add(item.id, item.text)
     else:
         for thread in pr.threads:
-            add(thread.item_id, f"unresolved review thread by {thread.author}{'' if thread.blocking else ' (bot)'}")
+            add(thread.item_id, f"unresolved review thread by {thread.author}{_thread_note(thread)}")
         if pr.decision == "CHANGES_REQUESTED":
             asked = [note for note in pr.notes if note.state == "CHANGES_REQUESTED"]
             if asked:
