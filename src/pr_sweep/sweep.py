@@ -225,6 +225,29 @@ def would(ctx: Context, profile: str, title: str, session: str | None) -> None:
     ctx.say(f"would send to {session} ({title})" if session else f"would open session {title} in profile {profile}")
 
 
+def owned_title(cfg: Config, profile: str, title: str) -> bool:
+    for repo in cfg.repos:
+        if repo.profile != profile:
+            continue
+        number = title.removeprefix(f"pr-{short_name(repo)}-")
+        if title == review_title(repo) or (number != title and number.isascii() and number.isdigit()):
+            return True
+    return False
+
+
+def blocked(ctx: Context, profile: str, subject: str) -> bool:
+    busy = ctx.launch.opened.get(profile) or launcher.busy_title(
+        profile, lambda title: owned_title(ctx.cfg, profile, title)
+    )
+    if busy:
+        ctx.say(f"defer {subject}: profile {profile} busy with {busy}")
+        return True
+    if not ctx.cfg.dry_run and ctx.launch.created >= ctx.cfg.launch_cap:
+        ctx.say(f"defer {subject}: launch cap")
+        return True
+    return False
+
+
 def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
     state, profile, cfg = ctx.state, repo.profile, ctx.cfg
     sent = state.get(pr.url, [])
@@ -248,13 +271,14 @@ def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
         session = launcher.find_session(profile, title, where, review_title(repo))
         shown = ", ".join(item.text for item in detail)
         ctx.say(f"{pr.url} send to {session}: {shown}" if session else f"{pr.url} receive: {shown}")
+        if not session and blocked(ctx, profile, pr.url):
+            return
         if cfg.dry_run:
             would(ctx, profile, title, session)
+            if not session:
+                ctx.launch.opened[profile] = title
             return
         if not session:
-            if ctx.launch.created >= cfg.launch_cap:
-                ctx.say(f"defer {pr.url}: launch cap")
-                return
             where = launcher.ensure_worktree(repo, pr)
         text = receive_text(ctx, pr, repo, detail)
         confirmed = launcher.deliver(pr_target(repo, pr, where), text, ctx.launch, session)
@@ -298,13 +322,13 @@ def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
         ctx.say(f"{review.url} review: open a session")
     target = review_target(repo)
     title, profile = target.title, target.profile
-    if ctx.cfg.dry_run:
-        would(ctx, profile, title, None)
-        return
-    if ctx.launch.created >= ctx.cfg.launch_cap:
-        ctx.say(f"defer {repo.name}: launch cap")
-        return
     try:
+        if blocked(ctx, profile, repo.name):
+            return
+        if ctx.cfg.dry_run:
+            would(ctx, profile, title, None)
+            ctx.launch.opened[profile] = title
+            return
         confirmed = launcher.launch(target, review_text(ctx, due, repo), ctx.launch)
         for review in due:
             ctx.state[f"review:{review.url}"] = [review.sha]

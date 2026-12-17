@@ -52,7 +52,7 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `gh_path` | `gh` | The `gh` executable to run. |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
 | `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
-| `launch_cap` (advanced) | 5 | Most new sessions one run may open, shared by receive and review (0 to 100). |
+| `launch_cap` (advanced) | 5 | Most new sessions one run may open across all profiles, receive and review together. A profile gets at most one per run (0 to 100). |
 | `ci_rounds` (advanced) | 3 | Rounds a red CI is sent before it is reported once as needing you (0 to 100). |
 
 Text in a prompt other than `{url}`, `{repo}` and `{items}` is sent as typed.
@@ -150,6 +150,15 @@ aoe add <worktree> -p <profile> --tool claude --title pr-<repo>-<number> --trust
 It writes the prompt to a kickoff file in the state directory and tells the session to read it. A PR gets a worktree next to the checkout, at `<checkout>-worktrees/<branch>`. A PR from a fork is fetched through the remote that names the head repository, fast-forward only.
 
 If a live session in the profile already matches the PR's title or worktree, the plugin sends it the text with `aoe send` instead.
+
+A profile gets one session at a time:
+
+- A profile gets no new session while a live session PR Sweep opened in it exists. That means a session titled `pr-<repo>-<number>` or `review-<repo>`, in any status, stopped included.
+- A run opens at most one new session per profile.
+- A deferred PR is not recorded, so the next run looks at it again. The run status shows `defer <url>: profile <p> busy with <title>`.
+- Sends to a PR's existing session still happen.
+- Archive or delete a finished session to free its profile.
+- Inbox sessions and your own sessions don't count.
 
 Because sessions are created through the CLI and not through the host's plugin session calls, they bypass the host's plugin session limits (profile binding, structured sessions only, 5 active per plugin). They run as terminal sessions in whichever profile you set on the repository item. That is why the plugin requests `process.spawn`.
 
