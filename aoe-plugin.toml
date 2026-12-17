@@ -73,7 +73,7 @@ default = false
 [[settings.fields]]
 key = "merge_command"
 label = "Merge command"
-description = "Command shown in the ready list for this repository. Empty uses gh pr merge or az repos pr update."
+description = "Command shown in the ready list for this repository. {url} is replaced with the PR's url. Empty uses gh pr merge or az repos pr update."
 type = "string"
 default = ""
 
@@ -130,7 +130,11 @@ label = "Receive prompt"
 description = "Sent for my PRs that need action. {url}, {repo} and {items} are replaced."
 type = "string"
 multiline = true
-default = "Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch."
+default = """
+Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.
+
+New since the last round:
+{items}"""
 
 [[settings]]
 key = "review_prompt"

@@ -110,6 +110,28 @@ def test_load_derives_remote_fields_and_expands_home(
             {"work"},
             "origin names acme/gadgets",
         ),
+        (
+            lambda bad, root, origins: (
+                bad.pop("gh_account"),
+                bad.update(path=checkout(root, "no-account", origins, "git@github.com:acme/other.git")),
+            ),
+            {"work"},
+            "missing gh_account",
+        ),
+        (
+            lambda bad, _root, _origins: bad.update(path="~no-such-user-pr-sweep/code"),
+            {"work"},
+            "~no-such-user-pr-sweep/code",
+        ),
+        (
+            lambda bad, root, origins: bad.update(
+                path=checkout(root, "az-home", origins, ADO_ORIGIN),
+                repo="Shop/storefront",
+                azure_config_dir="~no-such-user-pr-sweep/.azure",
+            ),
+            {"work"},
+            "~no-such-user-pr-sweep/.azure",
+        ),
     ],
 )
 def test_bad_repo_item_fails_alone_with_a_line_and_a_partial_profile(tmp_path, origins, break_item, partial, reason):
@@ -124,3 +146,26 @@ def test_bad_repo_item_fails_alone_with_a_line_and_a_partial_profile(tmp_path, o
     assert "repos[1]" in cfg.lines[0]
     assert reason in cfg.lines[0]
     assert cfg.partial_profiles == partial
+
+
+def test_an_azure_devops_item_needs_no_gh_account(tmp_path, origins):
+    bare = item(checkout(tmp_path, "shop", origins, ADO_ORIGIN), "Shop/storefront")
+    del bare["gh_account"]
+
+    cfg = config.load({"repos": [bare]})
+
+    assert cfg.lines == []
+    assert [r.name for r in cfg.repos] == ["Shop/storefront"]
+
+
+@pytest.mark.parametrize(("value", "expected"), [(0, 1), (-5, 1), (1440, 1440), (10**12, 1440), (7, 7)])
+def test_frequency_is_held_to_the_manifest_bounds(value, expected):
+    assert config.load({"frequency_minutes": value}).frequency_minutes == expected
+
+
+def test_the_default_receive_prompt_lists_the_items():
+    assert "{items}" in config.DEFAULT_RECEIVE_PROMPT
+
+
+def test_dry_run_is_on_by_default():
+    assert config.load({}).dry_run is True

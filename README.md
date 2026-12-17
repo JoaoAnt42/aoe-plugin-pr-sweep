@@ -46,7 +46,7 @@ Then set it up in the host Settings, in the TUI or the web dashboard, or in `con
 | `repos` | empty | One item per repository, see below. With none, a run reports "no repos configured". |
 | `frequency_minutes` | 20 | Minutes between runs (1 to 1440). Changing it restarts the countdown. |
 | `dry_run` | on | Computes everything and lists what it would do, but launches nothing and records nothing as sent. |
-| `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.` | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
+| `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
 | `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. |
 | `gh_path` | `gh` | The `gh` executable to run. |
@@ -67,7 +67,7 @@ Text in a prompt other than `{url}`, `{repo}` and `{items}` is sent as typed.
 | `gh_account` | empty | GitHub account whose token lists your PRs (`gh auth token -u <account>`). GitHub only. |
 | `sweep` | on | Send my open PRs that need action to sessions. |
 | `review` | off | Open one review session per run for other people's PRs that are due. |
-| `merge_command` | empty | Command shown in the ready list. Empty uses `gh pr merge` or `az repos pr update`. |
+| `merge_command` | empty | Command shown in the ready list. `{url}` is replaced with the PR's url. Empty uses `gh pr merge` or `az repos pr update`. |
 | `azure_config_dir` | empty | Sets `AZURE_CONFIG_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
 | `azure_extension_dir` | empty | Sets `AZURE_EXTENSION_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
 

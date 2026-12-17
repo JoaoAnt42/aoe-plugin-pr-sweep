@@ -16,8 +16,12 @@ ADO_REMOTES = (
     re.compile(r"^https://(?:[^@/]+@)?dev\.azure\.com/([^/]+)/([^/]+)/_git/([^/]+?)(?:\.git)?/?$"),
 )
 INBOX_MODES = ("overall", "per_profile")
+FREQUENCY_BOUNDS = (1, 1440)
 
-DEFAULT_RECEIVE_PROMPT = "Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch."
+DEFAULT_RECEIVE_PROMPT = (
+    "Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.\n\n"
+    "New since the last round:\n{items}"
+)
 DEFAULT_REVIEW_PROMPT = "Review the pull request {url} and leave your review on it."
 
 
@@ -81,8 +85,15 @@ def _count(value: Any, default: int) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else default
 
 
+def _expand(value: str) -> Path:
+    try:
+        return Path(value).expanduser()
+    except RuntimeError:
+        raise ValueError(f"cannot expand {value}") from None
+
+
 def _home(value: str) -> str:
-    return str(Path(value).expanduser()) if value else ""
+    return str(_expand(value)) if value else ""
 
 
 def _build_repo(item: dict[str, Any]) -> Repo:
@@ -95,7 +106,7 @@ def _build_repo(item: dict[str, Any]) -> Repo:
     raw_path = _text(item.get("path"))
     if not raw_path:
         raise ValueError("missing path")
-    path = Path(raw_path).expanduser()
+    path = _expand(raw_path)
     if not (path / ".git").exists():
         raise ValueError(f"no git checkout at {path}")
     result = run(["git", "-C", str(path), "remote", "get-url", "origin"])
@@ -108,13 +119,16 @@ def _build_repo(item: dict[str, Any]) -> Repo:
     if name.lower() != repo.lower():
         raise ValueError(f"origin names {name}")
     fields: dict[str, Any] = {}
+    gh_account = _text(item.get("gh_account"))
+    if info["host"] == "github" and not gh_account:
+        raise ValueError("missing gh_account")
     if info["host"] == "ado":
         fields = {"org_url": f"https://dev.azure.com/{quote(info['org'])}", "project": info["project"]}
     return Repo(
         repo=repo,
         path=path,
         profile=profile,
-        gh_account=_text(item.get("gh_account")),
+        gh_account=gh_account,
         sweep=_flag(item.get("sweep"), default=True),
         review=_flag(item.get("review"), default=False),
         merge_command=_text(item.get("merge_command")),
@@ -151,7 +165,10 @@ def _load_repos(raw: Any, cfg: Config) -> None:
 def load(settings: dict[str, Any]) -> Config:
     defaults = Config()
     cfg = Config(
-        frequency_minutes=max(1, _count(settings.get("frequency_minutes"), defaults.frequency_minutes)),
+        frequency_minutes=min(
+            max(FREQUENCY_BOUNDS[0], _count(settings.get("frequency_minutes"), defaults.frequency_minutes)),
+            FREQUENCY_BOUNDS[1],
+        ),
         dry_run=_flag(settings.get("dry_run"), default=defaults.dry_run),
         inbox_mode=settings["inbox_mode"] if settings.get("inbox_mode") in INBOX_MODES else defaults.inbox_mode,
         inbox_profile=_text(settings.get("inbox_profile")) or defaults.inbox_profile,
