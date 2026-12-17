@@ -35,8 +35,7 @@ query($q: String!) {
     pageInfo { hasNextPage }
     nodes {
       ... on PullRequest {
-        url number isDraft headRefOid headRefName
-        isCrossRepository headRepository { nameWithOwner }
+        url isDraft headRefOid
         author { login __typename }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
       }
@@ -132,8 +131,7 @@ def github_url(node: Any) -> str | None:
     return node["url"] if isinstance(node, dict) and isinstance(node.get("url"), str) else None
 
 
-def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str | None = None) -> list[Any]:
-    token = token or gh_token(repo, cfg)
+def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str) -> list[Any]:
     search = f"repo:{repo.name} is:pr is:open {qualifier}{repo.gh_account}"
     result = run(
         [cfg.gh_path, "api", "graphql", "-f", f"query={query}", "-f", f"q={search}"],
@@ -153,7 +151,7 @@ def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str
         raise Failed(unexpected(error)) from None
 
 
-def list_mine(repo: Repo, cfg: Config, token: str | None = None) -> tuple[list[Pr], list[str], list[str]]:
+def list_mine(repo: Repo, cfg: Config, token: str) -> tuple[list[Pr], list[str], list[str]]:
     nodes = search_nodes(repo, cfg, SEARCH_QUERY, "author:", token)
     return collect(nodes, github_url, lambda node, _: None if typed(node, bool, "isDraft") else read_pr(node))
 
@@ -210,12 +208,6 @@ def review_skip(
 
 def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
     draft, url, sha = typed(node, bool, "isDraft"), typed(node, str, "url"), typed(node, str, "headRefOid")
-    typed(node, bool, "isCrossRepository")
-    typed(node, int, "number")
-    typed(node, str, "headRefName")
-    head = node["headRepository"]
-    if head is not None:
-        typed(head, str, "nameWithOwner")
     author = node["author"]
     login, typename = (
         ("ghost", "User")
@@ -230,7 +222,7 @@ def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
     return Review(url, sha, skip)
 
 
-def list_others(repo: Repo, cfg: Config, token: str | None = None) -> tuple[list[Review], list[str]]:
+def list_others(repo: Repo, cfg: Config, token: str) -> tuple[list[Review], list[str]]:
     nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:", token)
     reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, node))
     return reviews, failures

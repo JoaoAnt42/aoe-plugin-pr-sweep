@@ -15,6 +15,7 @@ WIDGETS = "acme/widgets"
 HEAD_DATE = "2026-12-10T10:00:00Z"
 AFTER = "2026-12-10T11:00:00Z"
 OLD_HEAD = "ab" * 20
+TOKEN = "tok-me"
 
 
 def pr_url(repo, number):
@@ -149,7 +150,7 @@ def repo():
 def test_list_mine_uses_gh_path_and_the_account_token_without_ambient_tokens(gh, repo, cfg, gh_path):
     gh.answer = search_answer([pr_node(1), pr_node(2, draft=True)])
 
-    prs, failures, drafts = github.list_mine(repo, cfg)
+    prs, failures, drafts = github.list_mine(repo, cfg, github.gh_token(repo, cfg))
 
     assert [pr.url for pr in prs] == [pr_url(WIDGETS, 1)]
     assert drafts == [pr_url(WIDGETS, 2)]
@@ -181,7 +182,7 @@ def test_list_mine_reads_the_node_into_a_pr(gh, repo):
         ]
     )
 
-    prs, failures, _ = github.list_mine(repo, Config())
+    prs, failures, _ = github.list_mine(repo, Config(), TOKEN)
 
     assert failures == []
     assert len(prs) == 1
@@ -212,7 +213,7 @@ def test_list_mine_reads_the_node_into_a_pr(gh, repo):
 def test_an_empty_search_lists_nothing(gh, repo):
     gh.answer = search_answer([])
 
-    assert github.list_mine(repo, Config()) == ([], [], [])
+    assert github.list_mine(repo, Config(), TOKEN) == ([], [], [])
     assert len(gh.graphql()) == 1
 
 
@@ -229,7 +230,7 @@ def test_list_mine_fails_the_whole_repo_on_a_bad_answer(gh, repo, answer):
     gh.answer = answer
 
     with pytest.raises(Failed):
-        github.list_mine(repo, Config())
+        github.list_mine(repo, Config(), TOKEN)
 
 
 def drop(key):
@@ -254,7 +255,7 @@ def test_a_bad_node_fails_only_that_pr(gh, repo, break_node):
     break_node(bad)
     gh.answer = search_answer([bad, pr_node(2)])
 
-    prs, failures, drafts = github.list_mine(repo, Config())
+    prs, failures, drafts = github.list_mine(repo, Config(), TOKEN)
 
     assert [pr.url for pr in prs] == [pr_url(WIDGETS, 2)]
     assert len(failures) == 1
@@ -284,7 +285,7 @@ def test_list_others_returns_reviews_with_the_reason_to_skip(gh, repo):
     nodes += [review_node(n, **kwargs) for n, kwargs in {**reviewed_on_head, **offered}.items()]
     gh.answer = search_answer(nodes)
 
-    reviews, failures = github.list_others(repo, Config())
+    reviews, failures = github.list_others(repo, Config(), TOKEN)
 
     assert failures == []
     by_url = {review.url: review for review in reviews}

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from pr_sweep import launcher
-from pr_sweep.config import Config, Repo
+from pr_sweep.config import Config, Repo, short_name
 from pr_sweep.errors import Failed
 from pr_sweep.launcher import Ctx, Target
 from pr_sweep.models import Item, Pr, Review
@@ -58,10 +58,6 @@ class Context:
     def fail(self, line: str) -> None:
         self.lines.append(line)
         self.failures += 1
-
-
-def short_name(repo: Repo) -> str:
-    return repo.name.split("/", 1)[1]
 
 
 def title_of(repo: Repo, pr: Pr) -> str:
@@ -203,7 +199,7 @@ def prune_repo(ctx: Context, repo: Repo, listed: list[str | None], prefixes: tup
         return
     prefix = url_prefix(repo)
     owned = {key: ids for key, ids in ctx.state.items() if any(key.startswith(head + prefix) for head in prefixes)}
-    kept = prune_state(owned, {url for url in listed if url}, set())
+    kept = prune_state(owned, {url for url in listed if url})
     gone = [key for key in owned if key not in kept]
     for key in gone:
         del ctx.state[key]

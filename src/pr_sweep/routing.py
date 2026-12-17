@@ -4,17 +4,10 @@ from typing import Any
 
 from pr_sweep.errors import Failed
 from pr_sweep.models import Item, Note, Pr, Review
-from pr_sweep.providers import is_bot
+from pr_sweep.providers import is_bot, summary
 
-SUMMARY_WIDTH = 100
 BAD_CHECKS = ("FAILURE", "ERROR")
 URL_PREFIXES = ("review:", "review-wait:")
-PROFILE_PREFIXES = ("ready:", "lines:")
-
-
-def _summary(text: str) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= SUMMARY_WIDTH else text[: SUMMARY_WIDTH - 3] + "..."
 
 
 def _fresh_notes(pr: Pr, account: str, ignore_logins: list[str]) -> list[Note]:
@@ -45,11 +38,11 @@ def feedback(pr: Pr, account: str, ignore_logins: list[str]) -> tuple[list[Item]
         if pr.decision == "CHANGES_REQUESTED":
             asked = [note for note in pr.notes if note.state == "CHANGES_REQUESTED"]
             if asked:
-                add(asked[-1].id, f"changes requested by {asked[-1].author}: {_summary(asked[-1].body)}")
+                add(asked[-1].id, f"changes requested by {asked[-1].author}: {summary(asked[-1].body)}")
             else:
                 add("changes-requested:" + pr.sha, "changes requested")
         for note in fresh:
-            add(note.id, f"{note.kind} by {note.author}: {_summary(note.body)}")
+            add(note.id, f"{note.kind} by {note.author}: {summary(note.body)}")
     if pr.mergeable == "CONFLICTING":
         add("conflict:" + pr.sha, f"merge conflict on {pr.sha[:7]}")
     if pr.rollup in BAD_CHECKS:
@@ -121,15 +114,12 @@ def save_state(state_dir: Path, state: dict[str, list[str]]) -> None:
         raise Failed(f"cannot save {path}: {error}") from error
 
 
-def _kept(key: str, listed_urls: set[str], profiles: set[str]) -> bool:
-    for prefix in PROFILE_PREFIXES:
-        if key.startswith(prefix):
-            return key[len(prefix) :] in profiles
+def _kept(key: str, listed_urls: set[str]) -> bool:
     for prefix in URL_PREFIXES:
         if key.startswith(prefix):
             return key[len(prefix) :] in listed_urls
     return key in listed_urls
 
 
-def prune_state(state: dict[str, list[str]], listed_urls: set[str], profiles: set[str]) -> dict[str, list[str]]:
-    return {key: ids for key, ids in state.items() if _kept(key, listed_urls, profiles)}
+def prune_state(state: dict[str, list[str]], listed_urls: set[str]) -> dict[str, list[str]]:
+    return {key: ids for key, ids in state.items() if _kept(key, listed_urls)}

@@ -137,7 +137,7 @@ def test_list_mine_lists_my_active_prs_with_the_repo_azure_dirs(az, repo):
         policy("Require a merge strategy", "approved", {"allowSquash": True}),
     ]
 
-    prs, failures, drafts = ado.list_mine(repo, Config())
+    prs, failures, drafts = ado.list_mine(repo, Config(), ado.az_user(repo))
 
     assert failures == []
     assert drafts == [pr_url(102)]
@@ -172,7 +172,7 @@ def test_list_mine_leaves_the_azure_dirs_alone_when_the_repo_sets_none(az, repo,
     repo.azure_extension_dir = ""
     az.prs = [ado_pr(101)]
 
-    prs, _, _ = ado.list_mine(repo, Config())
+    prs, _, _ = ado.list_mine(repo, Config(), ado.az_user(repo))
 
     assert len(prs) == 1
     for _, env in az.calls:
@@ -183,7 +183,7 @@ def test_list_mine_leaves_the_azure_dirs_alone_when_the_repo_sets_none(az, repo,
 def test_an_empty_pr_list_lists_nothing(az, repo):
     az.prs = []
 
-    assert ado.list_mine(repo, Config()) == ([], [], [])
+    assert ado.list_mine(repo, Config(), USER) == ([], [], [])
     assert len(az.listings()) == 1
 
 
@@ -191,7 +191,7 @@ def test_an_az_answer_that_is_not_json_fails_the_repo(az, repo):
     az.prs = "<html>sign in</html>"
 
     with pytest.raises(Failed):
-        ado.list_mine(repo, Config())
+        ado.list_mine(repo, Config(), USER)
 
 
 def without(*path):
@@ -219,7 +219,7 @@ def test_a_pr_missing_a_field_fails_only_that_pr(az, repo, break_pr):
     break_pr(bad)
     az.prs = [bad, ado_pr(302)]
 
-    prs, failures, drafts = ado.list_mine(repo, Config())
+    prs, failures, drafts = ado.list_mine(repo, Config(), USER)
 
     assert [pr.url for pr in prs] == [pr_url(302)]
     assert len(failures) == 1
@@ -232,7 +232,7 @@ def test_a_pr_without_an_id_fails_only_that_pr(az, repo):
     del bad["pullRequestId"]
     az.prs = [bad, ado_pr(302)]
 
-    prs, failures, _ = ado.list_mine(repo, Config())
+    prs, failures, _ = ado.list_mine(repo, Config(), USER)
 
     assert [pr.url for pr in prs] == [pr_url(302)]
     assert len(failures) == 1
@@ -242,7 +242,7 @@ def test_a_threads_answer_without_value_fails_only_that_pr(az, repo):
     az.prs = [ado_pr(301), ado_pr(302)]
     az.threads[301] = {"count": 0}
 
-    prs, failures, _ = ado.list_mine(repo, Config())
+    prs, failures, _ = ado.list_mine(repo, Config(), USER)
 
     assert [pr.url for pr in prs] == [pr_url(302)]
     assert len(failures) == 1
@@ -261,7 +261,7 @@ def test_the_merge_status_maps_to_mergeable_and_a_missing_one_is_unknown(az, rep
         pr["mergeStatus"] = merge
     az.prs = [pr]
 
-    prs, failures, _ = ado.list_mine(repo, Config())
+    prs, failures, _ = ado.list_mine(repo, Config(), USER)
 
     assert failures == []
     assert [p.mergeable for p in prs] == [mergeable]
@@ -288,7 +288,7 @@ def test_list_others_returns_reviews_with_the_reason_to_skip(az, repo):
     az.review_prs = [ado_review(n, **kwargs) for n, (kwargs, _) in skipped.items()]
     az.review_prs += [ado_review(n, **kwargs) for n, kwargs in offered.items()]
 
-    reviews, failures = ado.list_others(repo, Config(ignore_logins=["*[bot]", "review-bot"]))
+    reviews, failures = ado.list_others(repo, Config(ignore_logins=["*[bot]", "review-bot"]), USER)
 
     assert failures == []
     by_url = {review.url: review for review in reviews}

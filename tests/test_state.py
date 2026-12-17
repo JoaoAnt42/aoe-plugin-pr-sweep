@@ -92,15 +92,9 @@ def test_prune_drops_closed_pr_keys_and_unknown_profile_keys():
         "review:" + OTHER: ["rv-2"],
         "review-wait:" + URL: ["w-1"],
         "review-wait:" + OTHER: ["w-2"],
-        "ready:me-dev": [URL],
-        "ready:gone": [OTHER],
-        "lines:me-dev": ["queued"],
-        "lines:gone": ["queued"],
     }
-    assert prune_state(state, {URL}, {"me-dev"}) == {
+    assert prune_state(state, {URL}) == {
         URL: ["t1"],
         "review:" + URL: ["rv-1"],
         "review-wait:" + URL: ["w-1"],
-        "ready:me-dev": [URL],
-        "lines:me-dev": ["queued"],
     }

@@ -3,14 +3,13 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote, unquote
 
-from pr_sweep.config import Config, Repo
+from pr_sweep.config import Config, Repo, short_name
 from pr_sweep.errors import Failed
 from pr_sweep.models import Item, Pr, Review
 from pr_sweep.proc import run
-from pr_sweep.providers import collect, is_bot, one_line, parse_json, reason, typed
+from pr_sweep.providers import collect, is_bot, parse_json, reason, summary, typed
 
 EPOCH = datetime.fromtimestamp(0, UTC)
-SUMMARY_WIDTH = 100
 REVIEW_LIMIT = 100
 APPROVING_VOTES = (5, 10)
 REJECTING_VOTES = (-5, -10)
@@ -23,21 +22,12 @@ MERGE_STATES = {
 }
 
 
-def summary(text: str) -> str:
-    text = one_line(text)
-    return text if len(text) <= SUMMARY_WIDTH else text[: SUMMARY_WIDTH - 3] + "..."
-
-
-def repo_name(repo: Repo) -> str:
-    return repo.name.split("/", 1)[1]
-
-
 def org_name(repo: Repo) -> str:
     return unquote(repo.org_url.rsplit("/", 1)[1])
 
 
 def url_prefix(repo: Repo) -> str:
-    return f"{repo.org_url}/{quote(repo.project)}/_git/{quote(repo_name(repo))}/pullrequest/"
+    return f"{repo.org_url}/{quote(repo.project)}/_git/{quote(short_name(repo))}/pullrequest/"
 
 
 def az_run(repo: Repo, *args: str) -> Any:
@@ -77,7 +67,7 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[s
         "7.1",
         "--route-parameters",
         f"project={repo.project}",
-        f"repositoryId={repo_name(repo)}",
+        f"repositoryId={short_name(repo)}",
         f"pullRequestId={number}",
     )
     open_ids, items = [], []
@@ -175,7 +165,7 @@ def read_ado(repo: Repo, creator: str | None, top: int | None = None) -> list[An
         "--project",
         repo.project,
         "--repository",
-        repo_name(repo),
+        short_name(repo),
         *(["--creator", creator] if creator else []),
         *(["--top", str(top)] if top else []),
         "--status",
@@ -193,8 +183,7 @@ def pr_url(repo: Repo, node: Any) -> str | None:
     return f"{url_prefix(repo)}{number}" if type(number) is int else None
 
 
-def list_mine(repo: Repo, cfg: Config, user: str | None = None) -> tuple[list[Pr], list[str], list[str]]:
-    user = user or az_user(repo)
+def list_mine(repo: Repo, cfg: Config, user: str) -> tuple[list[Pr], list[str], list[str]]:
     listed = read_ado(repo, user)
     return collect(
         listed,
@@ -205,7 +194,6 @@ def list_mine(repo: Repo, cfg: Config, user: str | None = None) -> tuple[list[Pr
 
 def read_ado_review(cfg: Config, user: str, node: Any, url: str) -> Review:
     typed(node, int, "pullRequestId")
-    typed(node, str, "sourceRefName")
     draft = typed(node, bool, "isDraft")
     creator = typed(node, str, "createdBy", "uniqueName")
     sha = typed(node, str, "lastMergeSourceCommit", "commitId")
@@ -230,8 +218,7 @@ def read_ado_review(cfg: Config, user: str, node: Any, url: str) -> Review:
     return Review(url, sha, why)
 
 
-def list_others(repo: Repo, cfg: Config, user: str | None = None) -> tuple[list[Review], list[str]]:
-    user = user or az_user(repo)
+def list_others(repo: Repo, cfg: Config, user: str) -> tuple[list[Review], list[str]]:
     listed = read_ado(repo, None, REVIEW_LIMIT)
     reviews, failures, _ = collect(
         listed,

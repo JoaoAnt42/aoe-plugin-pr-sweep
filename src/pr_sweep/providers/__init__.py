@@ -7,12 +7,18 @@ from typing import Any, TypeVar
 from pr_sweep.errors import Failed
 
 SHAPE_ERRORS = (LookupError, TypeError, ValueError, AttributeError)
+SUMMARY_WIDTH = 100
 
 T = TypeVar("T")
 
 
 def one_line(text: str) -> str:
     return " ".join(text.split())
+
+
+def summary(text: str) -> str:
+    text = one_line(text)
+    return text if len(text) <= SUMMARY_WIDTH else text[: SUMMARY_WIDTH - 3] + "..."
 
 
 def reason(result: CompletedProcess[str]) -> str:

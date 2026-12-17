@@ -42,6 +42,10 @@ class Repo:
     project: str = ""
 
 
+def short_name(repo: Repo) -> str:
+    return repo.name.split("/", 1)[1]
+
+
 @dataclass
 class Config:
     repos: list[Repo] = field(default_factory=list)

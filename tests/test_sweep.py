@@ -921,14 +921,6 @@ GITHUB_REVIEW_ONE_PR = {
     "isDraft string": set_to("isDraft", "false"),
     "no headRefOid": drop("headRefOid"),
     "headRefOid not a string": set_to("headRefOid", 5),
-    "no headRefName": drop("headRefName"),
-    "headRefName null": set_to("headRefName", None),
-    "no number": drop("number"),
-    "number not an int": set_to("number", "1"),
-    "no isCrossRepository": drop("isCrossRepository"),
-    "isCrossRepository not a bool": set_to("isCrossRepository", "no"),
-    "no headRepository": drop("headRepository"),
-    "headRepository not an object": set_to("headRepository", 5),
     "no author": drop("author"),
     "author not an object": set_to("author", "rev-a"),
     "author login missing": on_node(lambda n: n["author"].pop("login")),
@@ -1094,8 +1086,6 @@ ADO_REVIEW_ONE_PR = {
     "lastMergeSourceCommit not an object": ado_set_to("lastMergeSourceCommit", "abc"),
     "commitId missing": ado_on_node(without("lastMergeSourceCommit", "commitId")),
     "commitId not a string": ado_on_node(lambda n: n["lastMergeSourceCommit"].update(commitId=5)),
-    "no sourceRefName": ado_on_node(without("sourceRefName")),
-    "sourceRefName not a string": ado_set_to("sourceRefName", None),
 }
 ADO_REVIEW_URL_LESS = {
     "no pullRequestId": ado_on_node(without("pullRequestId")),
