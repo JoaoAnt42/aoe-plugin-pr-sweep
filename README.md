@@ -170,6 +170,49 @@ It replies `{"accepted": true}` at once and the run happens after. The web dashb
 
 Status shows in the PR Sweep home pane on the web overview (last run, next run, the last run's lines). The inbox session's row shows `last HH:MM · next HH:MM`. The next run time is saved in `status.json`, so a restart keeps the schedule.
 
+## How a run decides
+
+A run checks the [gate](#gate) first. While the gate is closed, the run decides everything below the same way but sends nothing, as a [dry run](#dry-run).
+
+For each of your open PRs (drafts are skipped), a run collects these items:
+
+- every unresolved review thread. Threads opened by bots are sent but don't block Ready (see [Bot review threads](#bot-review-threads))
+- a `CHANGES_REQUESTED` review decision
+- comments and reviews since the last push, except approvals, your own, empty ones and those by logins in `ignore_logins`
+- a merge conflict, keyed by head sha
+- red CI, keyed by head sha
+
+Items already sent are in `state.json` and aren't sent again. Then:
+
+| What the PR has | What the run does |
+|---|---|
+| New items | Sends them to the PR's live session, or opens one |
+| Only a new red CI, after `ci_rounds` CI rounds | Tells the inbox once that it needs you |
+| Nothing new, but it isn't ready | Waits. Only the home pane shows why |
+| Approved, green, mergeable, no unresolved threads opened by people, no comments by people since the last push | Lists it as ready to merge |
+
+A PR only becomes ready once the threads people opened are resolved. Replying to a thread isn't enough.
+
+### Example
+
+You have 10 open PRs in one profile and no live sessions: 3 have comments and no approval, 2 are approved with no comments, 5 have red CI.
+
+First run:
+
+- 8 PRs need a receive session, but `launch_cap` is 5. The first 5 in listing order get one. The other 3 show `defer <url>: launch cap` in the home pane and aren't recorded.
+- The 2 approved PRs go on the ready list if their CI is green and GitHub reports them mergeable. If mergeability is still `UNKNOWN`, they wait a run.
+- The inbox gets 5 receive lines and the ready list.
+
+Second run, 20 minutes later:
+
+- The 3 deferred PRs get their sessions.
+- If a session pushed a fix and CI is red on the new head, the new red CI goes to that live session. Live sessions don't count toward `launch_cap`.
+- The inbox gets the 3 new lines. It gets the ready list again only if the list changed.
+
+Later runs:
+
+- Each new red head is one CI round. After 3 (`ci_rounds`), the next red head goes to the inbox as needing you, once. New comments on that PR still go to its session.
+
 ## How sessions are launched
 
 The plugin runs the `aoe` CLI in each repository's profile:
