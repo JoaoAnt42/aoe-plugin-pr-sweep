@@ -172,6 +172,13 @@ max = 100
 advanced = true
 
 [[settings]]
+key = "gate"
+label = "Gate command"
+description = "A shell command run with sh -c before each run. While it exits non-zero, the run is a dry run. Empty means no gate."
+type = "string"
+default = ""
+
+[[settings]]
 key = "gh_path"
 label = "gh executable"
 description = "Absolute path of a gh that does not rewrite GH_TOKEN, for example /usr/bin/gh."

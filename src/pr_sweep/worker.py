@@ -40,6 +40,7 @@ SETTING_KEYS = (
     "launch_cap",
     "ci_rounds",
     "gh_path",
+    "gate",
 )
 
 _EOF = object()

@@ -50,6 +50,7 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. |
 | `gh_path` | `gh` | The `gh` executable to run. |
+| `gate` | empty | A shell command run with `sh -c` before each run. Exit 0 runs as normal, any other exit makes the run a dry run. Empty means no gate. |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
 | `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
 | `launch_cap` (advanced) | 5 | Most new sessions one run may open, shared by receive and review (0 to 100). |
@@ -78,6 +79,21 @@ The host, the Azure DevOps organization and the project come from the checkout's
 ### `gh_path`
 
 If a wrapper around `gh` rewrites `GH_TOKEN` (for example one that picks an account from the current directory), it overwrites the token this plugin sets for each repository. Set `gh_path` to the absolute path of the real binary, such as `/usr/bin/gh`. The plugin also removes `GH_TOKEN` and `GITHUB_TOKEN` from the environment of every `gh` call it makes.
+
+### Gate
+
+Every launch and message spends quota. `launch_cap` limits how many a run makes. The gate limits when. Use it to hold launches outside work hours, or while you're near a usage limit.
+
+- The gate runs once per run, with a 10 second timeout.
+- It doesn't run when `dry_run` is on.
+- Exit 0: the run goes on as normal. Any other exit makes it a dry run, and the run's lines say `gate closed (exit N): dry run`.
+- A gate that can't run counts as open: a timeout, exit 126 or 127, or a kill by a signal. The run's lines say why, so a typo doesn't stop every run.
+
+This gate is open from 9:00 to 18:59 on weekdays:
+
+```toml
+gate = "[ $(date +%u) -le 5 ] && [ $(date +%H) -ge 9 ] && [ $(date +%H) -lt 19 ]"
+```
 
 ### Setting it up in `config.toml`
 
@@ -126,6 +142,8 @@ The plugin starts with `dry_run` on. A dry run:
 - Calls no `aoe add`, no `aoe send` and no `git worktree add`.
 - Writes no `state.json` and prunes nothing from it.
 - Records one "would" line in `status.json` for each launch or message it would have made.
+
+A closed `gate` turns a run into a dry run too, Run now included.
 
 Read those lines in the home pane. Turn `dry_run` off when they look right.
 
@@ -192,6 +210,11 @@ uv run mypy src
 ```
 
 The tests use fake `gh`, `az`, `git` and `aoe` commands. They need no network and no aoe install.
+
+## Credits
+
+- [PR Watch](https://github.com/cwrau/aoe-plugin-pr-watch-mcp), by cwrau. It watches the PRs your sessions already work on and messages them when a review, comment, red CI, conflict or merge lands. Two ideas here came from it: keeping PR text out of the prompts, and the gate command. If you want messages in sessions you already have, not new sessions per PR, use it instead.
+- The Agent of Empires author showed a demo of a workbench idea, which also shaped this plugin.
 
 ## License
 

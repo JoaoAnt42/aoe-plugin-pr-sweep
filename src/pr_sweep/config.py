@@ -61,6 +61,7 @@ class Config:
     launch_cap: int = 5
     ci_rounds: int = 3
     gh_path: str = "gh"
+    gate: str = ""
 
 
 def parse_remote(url: str) -> tuple[str, dict[str, str]] | None:
@@ -179,6 +180,7 @@ def load(settings: dict[str, Any]) -> Config:
         launch_cap=max(0, _count(settings.get("launch_cap"), defaults.launch_cap)),
         ci_rounds=max(0, _count(settings.get("ci_rounds"), defaults.ci_rounds)),
         gh_path=_text(settings.get("gh_path")) or defaults.gh_path,
+        gate=_text(settings.get("gate")),
     )
     logins = settings.get("ignore_logins")
     if isinstance(logins, list):
