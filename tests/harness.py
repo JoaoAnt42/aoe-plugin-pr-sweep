@@ -351,6 +351,7 @@ class Fake:
         self.fail_titles = set()
         self.fail_ids = set()
         self.list_result = None
+        self.list_script = []
         self.fail_text = "boom-reason"
         self.kickoffs = Strict()
         self.kickoff_log = []
@@ -417,6 +418,8 @@ class Fake:
         elif cmd[0] == "az":
             return self.az(cmd, env, timeout)
         elif cmd[:5] == ["aoe", "list", "--json", "--all", "-p"] and len(cmd) == 6:
+            if self.list_script:
+                return done(*self.list_script.pop(0))
             if self.list_result:
                 return done(*self.list_result)
             return done(0, json.dumps([s for group in self.sessions.values() for s in group]))

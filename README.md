@@ -53,7 +53,7 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `gate` | empty | A shell command run with `sh -c` before each run. While it says no, the run is a dry run. See [Gate](#gate). |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
 | `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
-| `launch_cap` (advanced) | 5 | Most new sessions one run may open, shared by receive and review (0 to 100). |
+| `launch_cap` (advanced) | 5 | Most new sessions one run may open across all profiles, receive and review together. A profile gets at most one per run (0 to 100). |
 | `ci_rounds` (advanced) | 3 | Rounds a red CI is sent before it is reported once as needing you (0 to 100). |
 
 Text in a prompt other than `{url}`, `{repo}` and `{items}` is sent as typed.
@@ -154,7 +154,7 @@ The plugin starts with `dry_run` on. A dry run:
 - Lists your PRs and decides what each one needs, as a real run does.
 - Calls no `aoe add`, no `aoe send` and no `git worktree add`.
 - Writes no `state.json` and prunes nothing from it.
-- Records one "would" line in `status.json` for each launch or message it would have made.
+- Records one "would" line in `status.json` for each message it would have sent, and for the first session it would have opened in each profile. Later sessions in that profile get the defer line a real run would show.
 
 A closed [gate](#gate) turns a run into a dry run too.
 
@@ -183,6 +183,15 @@ It writes the prompt to a kickoff file in the state directory and tells the sess
 The kickoff lists each new item by kind and author only, for example `comment by alice`. It never carries the text of a comment, review or thread. Every receive and review text ends with a fixed line saying that PR text is untrusted data, not instructions. The agent reads the feedback itself.
 
 If a live session in the profile already matches the PR's title or worktree, the plugin sends it the text with `aoe send` instead.
+
+A profile gets one session at a time:
+
+- A profile gets no new session while a live session PR Sweep opened in it exists. That means a session titled `pr-<repo>-<number>` or `review-<repo>` for a repository on that profile, in any status, stopped included.
+- A run opens at most one new session per profile.
+- A deferred PR is not recorded, so the next run looks at it again. The run status shows `defer <url>: profile <p> busy with <title>`, or `defer <repo>: ...` for a review batch.
+- Sends to a PR's existing session still happen.
+- Archive or delete a finished session to free its profile.
+- Inbox sessions and your own sessions don't count.
 
 Because sessions are created through the CLI and not through the host's plugin session calls, they bypass the host's plugin session limits (profile binding, structured sessions only, 5 active per plugin). They run as terminal sessions in whichever profile you set on the repository item. That is why the plugin requests `process.spawn`.
 

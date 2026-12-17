@@ -154,7 +154,7 @@ default = ["*[bot]"]
 [[settings]]
 key = "launch_cap"
 label = "New sessions per run"
-description = "Most new sessions one run may open, shared by receive and review."
+description = "Most new sessions one run may open across all profiles, at most one per profile."
 type = "integer"
 default = 5
 min = 0

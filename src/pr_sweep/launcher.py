@@ -3,7 +3,8 @@ import math
 import os
 import subprocess
 import time
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -21,6 +22,7 @@ SLOW_SECONDS = 180
 class Ctx:
     state_dir: Path
     created: int = 0
+    opened: dict[str, str] = field(default_factory=dict)
 
 
 class Target(NamedTuple):
@@ -70,6 +72,11 @@ def _titled(live: list[Live], title: str) -> str | None:
 
 def find_inbox(profile: str, title: str) -> str | None:
     return _titled(_live_sessions(profile), title)
+
+
+def busy_title(profile: str, owned: Callable[[str], bool]) -> str | None:
+    mine = [session for session in _live_sessions(profile) if owned(session.title)]
+    return max(mine, key=lambda session: session.created_at).title if mine else None
 
 
 def find_session(profile: str, title: str, path: Path, review_title: str) -> str | None:
@@ -204,6 +211,7 @@ def launch(target: Target, text: str, ctx: Ctx) -> bool:
         raise Failed(f"cannot write {kickoff}: {error}") from error
     prompt = f"Read {kickoff} and execute it. Follow its instructions exactly. Start now."
     ctx.created += 1
+    ctx.opened[target.profile] = target.title
     added = run(
         [
             "aoe",

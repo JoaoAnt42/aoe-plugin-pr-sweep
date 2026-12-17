@@ -1,5 +1,6 @@
 import json
 import subprocess
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -212,6 +213,73 @@ def test_a_changed_aoe_list_shape_fails_instead_of_raising(world, listed):
     world.sessions = listed
     with pytest.raises(Failed, match="unexpected answer"):
         launcher.find_session(PROFILE, "pr-widgets-9", Path("/nowhere"), "review-widgets")
+
+
+def owned_by_the_sweep(title):
+    return title.startswith("pr-")
+
+
+def test_busy_title_is_the_title_of_the_newest_live_owned_session_of_the_profile(world):
+    world.sessions = [
+        session("s-new", "pr-widgets-2", created="2026-12-15T08:00:00Z"),
+        session("s-old", "pr-widgets-1", created="2026-12-13T08:00:00Z"),
+        session("s-mine", "my-own-work", created="2026-12-16T08:00:00Z"),
+        session("s-trashed", "pr-widgets-3", state="trashed", created="2026-12-16T09:00:00Z"),
+        session("s-other-profile", "pr-widgets-4", profile="p2", created="2026-12-16T10:00:00Z"),
+    ]
+    assert launcher.busy_title(PROFILE, owned_by_the_sweep) == "pr-widgets-2"
+    assert len(world.commands("aoe", "list")) == 1
+
+
+@pytest.mark.parametrize("sessions", [[], [session("s-mine", "my-own-work")]])
+def test_busy_title_is_none_without_a_live_owned_session(world, sessions):
+    world.sessions = sessions
+    assert launcher.busy_title(PROFILE, owned_by_the_sweep) is None
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        [{"id": "s-1", "profile": PROFILE, "title": "pr-widgets-9", "created_at": "x"}],
+        [{"id": "s-1", "state": "live", "title": "pr-widgets-9", "created_at": "x"}],
+        [{"id": "s-1", "state": "live", "profile": PROFILE, "title": 5, "created_at": "x"}],
+        [{"id": "s-1", "state": "live", "profile": PROFILE, "title": "pr-widgets-9", "created_at": 5}],
+        ["s-1"],
+    ],
+)
+def test_busy_title_fails_on_a_malformed_aoe_list_row(world, listed):
+    world.sessions = listed
+    with pytest.raises(Failed, match="unexpected answer"):
+        launcher.busy_title(PROFILE, owned_by_the_sweep)
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [(done(1, "", "list-boom"), "list-boom"), (done(0, "not json"), "unexpected answer")],
+)
+def test_busy_title_fails_when_aoe_list_exits_non_zero_or_is_not_json(world, monkeypatch, answer, message):
+    monkeypatch.setattr(launcher, "run", lambda cmd, env=None, timeout=60: answer)
+    with pytest.raises(Failed, match=message):
+        launcher.busy_title(PROFILE, owned_by_the_sweep)
+
+
+@pytest.mark.parametrize("add_rc", [0, 1], ids=["added", "add failed"])
+def test_an_attempted_add_records_the_profile_and_title_in_the_context(world, add_rc):
+    world.add_rc = add_rc
+    ctx = world.ctx()
+    with pytest.raises(Failed, match="add-boom") if add_rc else nullcontext():
+        launcher.deliver(world.target(), "text", ctx, None)
+    assert ctx.opened == {PROFILE: "pr-widgets-9"}
+
+
+def test_a_kickoff_that_cannot_be_written_records_nothing_in_the_context(world, tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("")
+    ctx = Ctx(state_dir=blocker / "state")
+    with pytest.raises(Failed, match="cannot write"):
+        launcher.deliver(world.target(), "text", ctx, None)
+    assert ctx.opened == {}
+    assert ctx.created == 0
 
 
 def test_deliver_sends_to_the_session_it_is_given_after_a_double_dash(world):
