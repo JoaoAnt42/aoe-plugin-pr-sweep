@@ -1,0 +1,2424 @@
+import json
+import os
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+from harness import (
+    ACCOUNT, AFTER, BEFORE, GH, HEAD_DATE, LEDGER_NAME, LEDGER_ORG_URL, SHOP_ORG, LEDGER_REPO, OLD_HEAD,
+    READY_KEY, REV_A, REV_B, SHOP_NAME, SHOP_ORG_URL, SHOP_PROJECT, SHOP_REPO, WIDGETS, ME, ME_LEDGER, ME_SHOP,
+    BUILD_BOT, Bot, Harness, ado_pr, ado_ready, ado_review, ado_sha, asks, comment, comment_on, done, head_of,
+    ids_of, inbox_session, ledger_url, option, person, policy, pr_node, pr_url, ready_pr, review_node, reviewer,
+    search_answer, session, shop_url, thread, threads_answer, urls_in, wt,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+BANNED = ("cwam" + "group", "Enterprise" + "SolutionsVdA", "otter" + "ly", "/mem" + "ento:")
+
+
+@pytest.fixture
+def h(tmp_path):
+    return Harness(tmp_path)
+
+
+def titles(launches):
+    return [launch.title for launch in launches]
+
+
+def placed(launches):
+    return [(launch.path, launch.title, launch.profile) for launch in launches]
+
+
+def with_inbox(h, sid="s-inbox", profile="default", title="pr-sweep"):
+    h.fake.sessions["inbox"] = [inbox_session(sid, profile, title)]
+
+
+def section(text, profile, profiles):
+    lines = text.splitlines()
+    heads = {name: next(i for i, line in enumerate(lines) if name in line and "://" not in line) for name in profiles}
+    start = heads[profile]
+    later = [index for index in heads.values() if index > start]
+    return "\n".join(lines[start:min(later) if later else len(lines)])
+
+
+def test_settings_with_no_repos_run_clean_and_launch_nothing(h):
+    assert h.run() == 0
+    assert h.lines_with("no repos configured")
+    assert h.fake.calls == []
+    assert not h.state.exists()
+
+
+def test_feedback_items_per_rule(h):
+    h.add_repo(prs=[
+        pr_node(1, threads=[("t1", False), ("t2", True)]),
+        pr_node(2, decision="CHANGES_REQUESTED",
+                reviews=[("r-cr", "rev-a", "CHANGES_REQUESTED", "needs work", BEFORE)]),
+        pr_node(3, comments=[("c-after", "rev-a", "please fix", AFTER),
+                             ("c-before", "rev-a", "old note", BEFORE),
+                             ("c-own", ACCOUNT, "my reply", AFTER),
+                             ("c-bot", "ci-bot", "bot says", AFTER),
+                             ("c-bot-checks", "scan-checks", "scan says", AFTER),
+                             ("c-bot-login", "renovate[bot]", "update says", AFTER),
+                             ("c-link", Bot("linkbot"), "linkback", AFTER)]),
+        pr_node(4, decision="APPROVED",
+                reviews=[("rv-ok", "rev-a", "APPROVED", "lgtm", AFTER),
+                         ("rv-note", "rev-a", "COMMENTED", "one nit", AFTER),
+                         ("rv-empty", "rev-a", "COMMENTED", "", AFTER),
+                         ("rv-bot", "ci-bot", "COMMENTED", "bot review", AFTER)]),
+        pr_node(5, rollup="FAILURE"),
+        pr_node(6, rollup="ERROR"),
+        pr_node(7, rollup=None),
+        pr_node(8, rollup="SUCCESS"),
+        pr_node(9, decision="CHANGES_REQUESTED"),
+        pr_node(10, decision="CHANGES_REQUESTED",
+                reviews=[("r-old", "rev-a", "CHANGES_REQUESTED", "first ask", BEFORE),
+                         ("r-new", "rev-b", "CHANGES_REQUESTED", "second ask", BEFORE)]),
+        pr_node(11, comments=[("c-other-bot", Bot("other-bot"), "unlisted bot", AFTER)]),
+        pr_node(12, comments=[("c-ghost", None, "anonymous", AFTER)]),
+        pr_node(13, decision="APPROVED",
+                reviews=[("r-stale", "rev-a", "CHANGES_REQUESTED", "old ask", BEFORE)]),
+        pr_node(14, comments=[("c-at-head", "rev-a", "same second as the push", HEAD_DATE)]),
+        pr_node(15, comments=[("c-wide", "rev-a", "w" * 100, AFTER)]),
+    ])
+    h.fake.sessions["work"] = [session(f"s-{n}", f"pr-widgets-{n}") for n in range(1, 16)]
+    assert h.run() == 0, h.out
+    state = h.snapshot() or {}
+    expected = {1: {"t1"}, 2: {"r-cr"}, 3: {"c-after"}, 4: {"rv-note"}, 5: {"ci:" + head_of(5)},
+                6: {"ci:" + head_of(6)}, 7: set(), 8: set(), 9: {"changes-requested:" + head_of(9)},
+                10: {"r-new"}, 11: {"c-other-bot"}, 12: {"c-ghost"}, 13: set(), 14: set(), 15: {"c-wide"}}
+    for number, ids in expected.items():
+        assert set(state.get(pr_url(WIDGETS, number), [])) == ids, number
+    assert "w" * 100 in h.out
+    assert "w" * 97 + "..." not in h.out
+
+
+def test_ignore_logins_are_globs_and_default_to_bot_suffix(h):
+    h.add_repo(prs=[
+        pr_node(1, comments=[("c-ci", "ci-bot", "from the ci bot", AFTER)]),
+        pr_node(2, comments=[("c-renovate", "renovate[bot]", "update", AFTER)]),
+        pr_node(3, comments=[("c-scan", "scan-deps", "scan", AFTER)]),
+    ])
+    del h.extra["ignore_logins"]
+    h.fake.sessions["work"] = [session(f"s-{n}", f"pr-widgets-{n}") for n in (1, 2, 3)]
+    assert h.run() == 0, h.out
+    state = h.snapshot() or {}
+    assert state.get(pr_url(WIDGETS, 1)) == ["c-ci"]
+    assert state.get(pr_url(WIDGETS, 3)) == ["c-scan"]
+    assert pr_url(WIDGETS, 2) not in state
+    assert [cmd[4] for cmd in h.sends()] == ["s-1", "s-3"]
+
+
+def test_dry_run_prints_routes_and_changes_nothing(h):
+    waits = {
+        4: ("wait: not approved (no review)", pr_node(4)),
+        6: ("wait: not approved (REVIEW_REQUIRED)", pr_node(6, decision="REVIEW_REQUIRED", rollup="SUCCESS")),
+        7: ("wait: checks none", pr_node(7, decision="APPROVED")),
+        8: ("wait: checks pending", pr_node(8, decision="APPROVED", rollup="PENDING")),
+        10: ("wait: mergeability unknown", ready_pr(10, mergeable="UNKNOWN")),
+    }
+    h.add_repo(prs=[
+        comment_on(1),
+        comment_on(2, "reply on the open session"),
+        ready_pr(3),
+        pr_node(5, draft=True, threads=[("t-draft", False)]),
+        ready_pr(9, mergeable="CONFLICTING"),
+        *(node for _, node in waits.values()),
+    ])
+    h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
+    assert h.run(dry=True) == 0, h.out
+    url = lambda n: pr_url(WIDGETS, n)
+    assert any("receive" in line and "please rename the widget" in line for line in h.route_lines(url(1))), h.out
+    assert any("send to" in line and "s-two" in line for line in h.route_lines(url(2))), h.out
+    assert h.route_lines(url(3)) == [f"{url(3)} ready"]
+    for number, (text, _) in waits.items():
+        assert h.route_lines(url(number)) == [f"{url(number)} {text}"]
+    assert h.route_lines(url(5)) == []
+    conflict = h.route_lines(url(9))
+    assert len(conflict) == 1
+    assert conflict[0].split(" ", 1)[1].startswith("receive") and "conflict" in conflict[0].lower()
+    assert h.lines_with("would")
+    assert h.all_launches() == []
+    assert h.git_commands("worktree", "add") == []
+    assert not h.state.exists()
+    assert not h.kickoffs.exists() or list(h.kickoffs.glob("*")) == []
+
+
+def test_dry_run_calls_nothing_that_writes_and_says_what_it_would_do(h):
+    h.add_repo(prs=[asks(1), asks(2), ready_pr(3)])
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, "acme/revs")])
+    h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
+    before = {pr_url(WIDGETS, 9): ["gone"], pr_url("acme/revs", 9): ["gone"], "review:" + pr_url("acme/revs", 9): [OLD_HEAD]}
+    h.write_state(before)
+    text = h.state_text()
+    assert h.run(dry=True) == 0, h.out
+    assert h.all_launches() == []
+    assert h.git_commands("worktree", "add") == []
+    assert h.state_text() == text
+    assert not h.kickoffs.exists() or list(h.kickoffs.glob("*")) == []
+    would = h.lines_with("would")
+    assert len(would) == 4, h.out
+    for needle in ("pr-widgets-1", "s-two", "review-revs", "pr-sweep"):
+        assert sum(needle in line for line in would) == 1, (needle, would)
+
+
+def test_a_dry_run_after_a_real_run_still_sends_nothing_and_prunes_nothing(h):
+    h.add_repo(prs=[asks(1), ready_pr(2)])
+    with_inbox(h)
+    h.fake.sessions["work"] = [session("s-1", "pr-widgets-1")]
+    assert h.run() == 0, h.out
+    saved = h.state_text()
+    sent = len(h.all_launches())
+    h.fake.search[WIDGETS] = search_answer([asks(1)])
+    assert h.run(dry=True) == 0, h.out
+    assert len(h.all_launches()) == sent
+    assert h.state_text() == saved
+    assert saved
+    assert pr_url(WIDGETS, 2) in json.loads(saved)["ready:work"]
+    assert any("would" in line and "pr-sweep" in line for line in h.lines), h.out
+
+
+def test_new_feedback_opens_a_session_and_records_ids_after_launch(h):
+    path = h.add_repo(prs=[pr_node(7, threads=[("t1", False)],
+                                   comments=[("c1", "rev-a", "please fix the label", AFTER)])])
+    assert h.run() == 0, h.out
+    url = pr_url(WIDGETS, 7)
+    kickoff = h.kickoffs / "pr-widgets-7.md"
+    target = wt(path, "feat/pr-7")
+    assert len(h.adds()) == 1
+    launch = h.adds()[0]
+    assert len(h.adds()) == 1
+    assert launch.cmd == ["aoe", "add", target, "-p", "work", "--tool", "claude", "--title", "pr-widgets-7",
+                          "--trust-hooks", "--launch", "--prompt", launch.prompt]
+    assert launch.prompt.startswith(f"Read {kickoff} ")
+    assert launch.kickoff == kickoff
+    text = h.fake.kickoffs["pr-widgets-7"]
+    assert url in text
+    assert f"Work through the feedback on {url} ({WIDGETS})." in text
+    assert "- t1: unresolved review thread" in text.splitlines()
+    assert any("please fix the label" in line for line in text.splitlines())
+    assert h.fake.state_at_launch[0] is None
+    assert set(h.snapshot()[url]) == {"t1", "c1"}
+    calls = [cmd for cmd, _ in h.fake.calls]
+    listed = calls.index(["aoe", "list", "--json", "--all", "-p", "work"], calls.index(launch.cmd))
+    capture = h.fake.captures[0]
+    assert capture[:3] == ["aoe", "session", "capture"]
+    assert "--strip-ansi" in capture and option(capture, "-n") == "200"
+    assert calls.index(capture) > listed
+
+
+@pytest.mark.parametrize("mode", ["add", "send"])
+def test_failed_launch_keeps_state_and_next_run_retries(h, mode):
+    h.add_repo(prs=[pr_node(7, threads=[("t-old", False), ("t-new", False)])])
+    url = pr_url(WIDGETS, 7)
+    if mode == "send":
+        h.fake.sessions["work"] = [session("s-seven", "pr-widgets-7")]
+        h.fake.send_rc = 1
+    else:
+        h.fake.add_rc = 1
+    h.write_state({url: ["t-old"]})
+    before = h.state_text()
+    assert h.run() == 1
+    assert "boom-reason" in h.out
+    assert h.state_text() == before
+    h.fake.send_rc = h.fake.add_rc = 0
+    assert h.run() == 0, h.out
+    assert len(h.launches()) == 2
+    assert set(h.snapshot()[url]) == {"t-old", "t-new"}
+
+
+def test_sent_items_do_not_relaunch_or_block_the_ready_list(h):
+    human = lambda n: [(f"c{n}", "rev-a", "a question", AFTER)]
+    settled = {
+        6: ("wait: comments since last push (by rev-a)", ready_pr(6, comments=human(6))),
+        7: ("wait: comments since last push (by rev-a)",
+            ready_pr(7, reviews=[("r7", "rev-a", "COMMENTED", "one nit", AFTER)])),
+        8: ("wait: comments since last push (by ghost)", ready_pr(8, comments=[("c8", None, "anonymous", AFTER)])),
+        9: ("wait: comments since last push (by ghost)",
+            ready_pr(9, reviews=[("r9", None, "COMMENTED", "anonymous nit", AFTER)])),
+        10: ("ready", ready_pr(10, comments=[("c10", "rev-a", "old question", BEFORE)])),
+        11: ("ready", ready_pr(11, comments=[("c11", ACCOUNT, "my reply", AFTER)])),
+        12: ("ready", ready_pr(12, comments=[("c12", "ci-bot", "listed login", AFTER)])),
+        13: ("ready", ready_pr(13, comments=[("c13", Bot("other-bot"), "unlisted bot", AFTER)])),
+        14: ("ready", ready_pr(14, reviews=[("r14", "rev-a", "APPROVED", "lgtm", AFTER)])),
+        15: ("ready", ready_pr(15, reviews=[("r15", "rev-a", "COMMENTED", "  ", AFTER)])),
+        16: ("ready", ready_pr(16, reviews=[("r16", Bot("other-bot"), "COMMENTED", "bot review", AFTER)])),
+        17: ("wait: not approved (no review)", pr_node(17, comments=human(17))),
+        18: ("wait: checks pending", pr_node(18, decision="APPROVED", rollup="PENDING", comments=human(18))),
+        19: ("wait: not mergeable (CONFLICTING)", ready_pr(19, mergeable="CONFLICTING", comments=human(19))),
+        20: ("wait: unresolved threads", ready_pr(20, threads=[("t20", False)], comments=human(20))),
+        21: ("wait: comments since last push (by rev-a, rev-b)",
+             ready_pr(21, comments=[("c21a", "rev-a", "first question", AFTER),
+                                    ("c21b", "rev-b", "second question", AFTER)])),
+    }
+    h.add_repo(prs=[
+        ready_pr(1, comments=[("c-bot", Bot("other-bot"), "old note", AFTER)]),
+        pr_node(2, threads=[("t-old2", False)]),
+        ready_pr(3, threads=[("t-old3", False), ("t-new3", False)]),
+        ready_pr(4),
+        ready_pr(5, threads=[("t-old5", False)]),
+        *(node for _, node in settled.values()),
+    ])
+    with_inbox(h, "s-ready")
+    url = lambda n: pr_url(WIDGETS, n)
+    h.write_state({url(1): ["c-bot"], url(2): ["t-old2"], url(3): ["t-old3"], url(5): ["t-old5"],
+                   **{url(n): ids_of(node) for n, (_, node) in settled.items()}})
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-3"]
+    assert h.route_lines(url(1)) == [f"{url(1)} ready"]
+    assert h.route_lines(url(2)) == [f"{url(2)} wait: not approved (no review)"]
+    assert h.route_lines(url(4)) == [f"{url(4)} ready"]
+    assert h.route_lines(url(5)) == [f"{url(5)} wait: unresolved threads"]
+    for number, (text, _) in settled.items():
+        assert h.route_lines(url(number)) == [f"{url(number)} {text}"], number
+    assert h.sends() == []
+    assert len(h.inbox_sends()) == 1
+    send = h.inbox_sends()[0]
+    assert send[:5] == ["aoe", "send", "-p", "default", "s-ready"]
+    listed = {1: True, 2: False, 4: True, 5: False, **{n: text == "ready" for n, (text, _) in settled.items()}}
+    for number, is_listed in listed.items():
+        assert (re.search(re.escape(url(number)) + r"(?!\d)", send[5]) is not None) == is_listed, number
+    assert url(3) in send[5]
+    calls = [cmd for cmd, _ in h.fake.calls]
+    assert calls.index(h.adds()[0].cmd) < calls.index(send)
+    state = h.snapshot()
+    assert set(state[url(3)]) == {"t-old3", "t-new3"}
+    assert set(state[url(1)]) == {"c-bot"}
+
+
+@pytest.mark.parametrize("mode", ["add", "send"])
+def test_a_failed_inbox_message_fails_the_run_and_the_next_run_sends_it_again(h, mode):
+    h.add_repo(prs=[ready_pr(1)])
+    url = pr_url(WIDGETS, 1)
+    if mode == "send":
+        with_inbox(h)
+        h.fake.send_rc = 1
+    else:
+        h.fake.add_rc = 1
+    assert h.run() == 1
+    assert len(h.lines_with("boom-reason")) == 1, h.out
+    assert "pr-sweep" in h.out
+    assert url not in h.state_text()
+    h.fake.send_rc = h.fake.add_rc = 0
+    assert h.run() == 0, h.out
+    assert h.inbox_deliveries() == 2
+    assert url in h.inbox()
+    assert h.run() == 0, h.out
+    assert h.inbox_deliveries() == 2
+
+
+def test_lines_of_a_run_whose_inbox_message_failed_ride_on_the_next_message_once(h):
+    h.add_repo(prs=[asks(1)])
+    url = pr_url(WIDGETS, 1)
+    with_inbox(h, "s-co")
+    h.fake.send_rc = 1
+    assert h.run() == 1, h.out
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert h.snapshot()[url] == ["t1"]
+    assert set(h.snapshot()) - {url}
+    assert "unresolved review thread" in h.state_text()
+    h.fake.send_rc = 0
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 2
+    second = h.inbox_sends()[1]
+    assert second[4] == "s-co"
+    assert url in second[5]
+    assert "unresolved review thread" in second[5]
+    assert h.snapshot() == {url: ["t1"]}
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 2
+    assert len(h.adds()) == 1
+
+
+def test_a_receive_line_is_saved_with_the_pr_ids_before_the_inbox_is_messaged(h):
+    h.add_repo(prs=[asks(1)])
+    with_inbox(h, "s-co")
+    assert h.run() == 0, h.out
+    assert h.fake.state_at_launch
+    at_send = h.fake.state_at_launch[-1]
+    assert at_send[pr_url(WIDGETS, 1)] == ["t1"]
+    assert "unresolved review thread" in " ".join(at_send["lines:work"])
+    assert h.snapshot() == {pr_url(WIDGETS, 1): ["t1"]}
+
+
+def test_kept_lines_go_out_once_when_the_ready_list_changes_in_the_same_run(h):
+    h.add_repo(prs=[ready_pr(1)])
+    h.write_state({"lines:work": ["https://example.invalid/pull/9: kept line"]})
+    with_inbox(h, "s-co")
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 1
+    assert "kept line" in h.inbox_sends()[0][5]
+    assert "lines:work" not in h.snapshot()
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 1
+
+
+def test_kept_lines_of_a_profile_no_longer_configured_are_dropped(h):
+    h.add_repo(prs=[])
+    h.write_state({"lines:gone": ["https://example.invalid/pull/9: kept line"]})
+    assert h.run() == 0, h.out
+    assert "lines:gone" not in (h.snapshot() or {})
+    assert h.inbox_deliveries() == 0
+    assert h.lines_with("no open PRs")
+
+
+def test_an_emptied_ready_list_is_sent_once_and_leaves_no_state_key(h):
+    h.add_repo(prs=[ready_pr(1)])
+    with_inbox(h, "s-co")
+    assert h.run() == 0, h.out
+    assert h.snapshot()[READY_KEY] == [pr_url(WIDGETS, 1)]
+    assert len(h.inbox_sends()) == 1
+    h.fake.search[WIDGETS] = search_answer([ready_pr(1, rollup="PENDING")])
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 2
+    assert "nothing is ready now" in h.inbox_sends()[1][5]
+    assert READY_KEY not in (h.snapshot() or {})
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 2
+    assert h.inbox_adds() == []
+    assert READY_KEY not in (h.snapshot() or {})
+
+
+def test_the_ready_list_is_held_back_when_a_repo_of_the_profile_was_skipped_for_no_gh_token(h):
+    stale = pr_url(WIDGETS, 1)
+    h.add_repo(WIDGETS, account="acct-one", prs=[ready_pr(1, rollup="PENDING"), ready_pr(2)])
+    h.add_repo("acme/gadgets", account="acct-two", prs=[ready_pr(3, "acme/gadgets")])
+    del h.fake.tokens["acct-two"]
+    with_inbox(h, "s-co")
+    h.write_state({READY_KEY: [stale]})
+    assert h.run() == 0, h.out
+    assert h.lines_with("skip acct-two: no gh token") == ["skip acct-two: no gh token"]
+    assert h.inbox_deliveries() == 0
+    assert h.snapshot() == {READY_KEY: [stale]}
+
+
+def test_a_profile_with_a_failed_repo_item_holds_back_its_ready_list_and_the_item_line_is_reported(h):
+    h.add_repo(WIDGETS, prs=[ready_pr(1), asks(2)])
+    h.add_repo("acme/gadgets", account="acct-two", profile="p2", prs=[ready_pr(4, "acme/gadgets")])
+    h.config_lines = ["repos[1] acme/missing: no git checkout"]
+    h.partial_profiles = {"work"}
+    h.fake.sessions["work"] = [session("s-2", "pr-widgets-2")]
+    with_inbox(h, "s-co")
+    stale = pr_url(WIDGETS, 99)
+    h.write_state({READY_KEY: [stale]})
+    assert h.run() == 0, h.out
+    assert h.lines_with("acme/missing") == ["repos[1] acme/missing: no git checkout"]
+    inbox = h.inbox()
+    assert pr_url(WIDGETS, 2) in inbox
+    assert pr_url(WIDGETS, 1) not in inbox
+    assert "nothing is ready now" not in inbox
+    assert h.snapshot()[READY_KEY] == [stale]
+    assert pr_url("acme/gadgets", 4) in inbox
+    assert h.snapshot()["ready:p2"] == [pr_url("acme/gadgets", 4)]
+
+
+def test_a_failed_repo_item_with_nothing_else_to_send_sends_nothing(h):
+    h.add_repo(WIDGETS, prs=[ready_pr(1)])
+    h.config_lines = ["repos[1] acme/missing: no git checkout"]
+    h.partial_profiles = {"work"}
+    with_inbox(h, "s-co")
+    stale = pr_url(WIDGETS, 99)
+    h.write_state({READY_KEY: [stale]})
+    assert h.run() == 0, h.out
+    assert h.lines_with("acme/missing")
+    assert h.inbox_deliveries() == 0
+    assert h.snapshot() == {READY_KEY: [stale]}
+
+
+SESSION_CASES = [
+    ("live titled session", [session("s-title", "pr-widgets-289")], "s-title"),
+    ("trashed titled session is ignored", [session("s-title", "pr-widgets-289", "trashed")], None),
+    ("titled session in another profile is ignored",
+     [session("s-title", "pr-widgets-289", profile="other")], None),
+    ("another title is ignored", [session("s-ip", "other")], None),
+    ("newest of two titled sessions wins",
+     [session("s-old", "pr-widgets-289", created="2026-12-13T08:00:00Z"),
+      session("s-new", "pr-widgets-289", created="2026-12-14T09:00:00Z")], "s-new"),
+    ("newest titled session wins whatever the listing order",
+     [session("s-new", "pr-widgets-289", created="2026-12-14T09:00:00Z"),
+      session("s-old", "pr-widgets-289", created="2026-12-13T08:00:00Z")], "s-new"),
+]
+
+
+@pytest.mark.parametrize("profile", ["work", "p2"])
+@pytest.mark.parametrize(("label", "sessions", "target"), SESSION_CASES, ids=[case[0] for case in SESSION_CASES])
+def test_existing_session_gets_the_kickoff_by_title(h, profile, label, sessions, target):
+    url = pr_url(WIDGETS, 289)
+    path = h.add_repo(profile=profile, prs=[comment_on(289, "check the spacing")])
+    h.fake.sessions["all"] = [{**item, "profile": profile if item["profile"] == "work" else item["profile"]}
+                              for item in sessions]
+    assert h.run() == 0, h.out
+    assert ["aoe", "list", "--json", "--all", "-p", profile] in [c for c, _ in h.fake.calls]
+    if target is None:
+        assert h.sends() == []
+        assert placed(h.adds()) == [(wt(path, "feat/pr-289"), "pr-widgets-289", profile)]
+    else:
+        assert h.adds() == []
+        assert len(h.sends()) == 1
+        send = h.sends()[0]
+        assert send[:5] == ["aoe", "send", "-p", profile, target]
+        assert url in send[5]
+        assert "check the spacing" in send[5]
+        assert set(h.snapshot()[url]) == {"c-289"}
+
+
+def test_a_gh_account_without_a_token_is_skipped_once_and_does_not_fail_the_run(h):
+    h.add_repo(WIDGETS, account="acct-one", prs=[comment_on(1)])
+    h.add_repo("acme/gadgets", account="acct-two", prs=[comment_on(2)])
+    h.add_repo("acme/gizmos", account="acct-two", prs=[comment_on(3)])
+    h.add_repo("acme/doodads", account="acct-three", profile="p2",
+               prs=[pr_node(4, "acme/doodads", comments=[("c-4", "rev-a", "please rename", AFTER)])])
+    h.add_repo("acme/sprockets", account="acct-four", profile="p2", prs=[ready_pr(5, "acme/sprockets")])
+    del h.fake.tokens["acct-two"], h.fake.tokens["acct-four"]
+    env = {"GH_TOKEN": "inherited-gh", "GITHUB_TOKEN": "inherited-github"}
+    with mock.patch.dict(os.environ, env):
+        assert h.run() == 0, h.out
+    assert h.lines_with("skip acct-two: no gh token") == ["skip acct-two: no gh token"]
+    assert h.lines_with("skip acct-four: no gh token") == ["skip acct-four: no gh token"]
+    assert sorted((name, account) for name, account, _ in h.fake.graphql) == [
+        ("acme/doodads", "acct-three"), (WIDGETS, "acct-one")]
+    seen = {name: call_env for name, _, call_env in h.fake.graphql}
+    assert seen[WIDGETS]["GH_TOKEN"] == "tok-acct-one"
+    assert "GITHUB_TOKEN" not in seen[WIDGETS]
+    tokens = [cmd[4] for cmd, _ in h.fake.calls if cmd[:4] == [GH, "auth", "token", "-u"]]
+    assert sorted(tokens) == ["acct-four", "acct-one", "acct-three", "acct-two"]
+    for cmd, call_env in h.fake.calls:
+        if cmd[:4] == [GH, "auth", "token", "-u"]:
+            assert call_env is not None
+            assert "GH_TOKEN" not in call_env
+            assert "GITHUB_TOKEN" not in call_env
+    assert sorted(titles(h.adds())) == ["pr-doodads-4", "pr-widgets-1"]
+    assert pr_url("acme/doodads", 4) in h.inbox()
+    assert pr_url("acme/sprockets", 5) not in h.inbox()
+
+
+def on_node(change):
+    return lambda answer: change(answer["data"]["search"]["nodes"][0])
+
+
+def drop(key):
+    return on_node(lambda node: node.pop(key))
+
+
+def set_to(key, value):
+    return on_node(lambda node: node.update({key: value}))
+
+
+def set_flag(path, flag):
+    def change(node):
+        target = node
+        for key in path:
+            target = target[key]
+        target[flag] = True
+    return on_node(change)
+
+
+def in_first(kind, change):
+    return on_node(lambda node: change(node[kind]["nodes"][0]))
+
+
+def draft_with(change):
+    def apply(node):
+        node["isDraft"] = True
+        change(node)
+    return on_node(apply)
+
+
+GITHUB_WHOLE_REPO = {
+    "not json": "<html>502 bad gateway</html>",
+    "error body": {"errors": [{"message": "rate limited"}]},
+    "null data with errors": {"data": None, "errors": [{"message": "x"}]},
+    "answer is a list": [],
+    "no data": {},
+    "no search": lambda a: a["data"].pop("search"),
+    "no nodes": lambda a: a["data"]["search"].pop("nodes"),
+    "nodes is an object": lambda a: a["data"]["search"].update(nodes={}),
+    "more pages of PRs": lambda a: a["data"]["search"]["pageInfo"].update(hasNextPage=True),
+}
+GITHUB_ONE_PR = {
+    "isDraft string": set_to("isDraft", "false"),
+    "no isDraft": drop("isDraft"),
+    "no headRefOid": drop("headRefOid"),
+    "no headRefName": drop("headRefName"),
+    "no title": drop("title"),
+    "title not a string": set_to("title", 5),
+    "no number": drop("number"),
+    "number not an int": set_to("number", "1"),
+    "no mergeable": drop("mergeable"),
+    "mergeable null": set_to("mergeable", None),
+    "mergeable not a string": set_to("mergeable", 3),
+    "reviewDecision not a string": set_to("reviewDecision", 7),
+    "check rollup state not a string": on_node(
+        lambda n: n["commits"]["nodes"][0]["commit"].update(statusCheckRollup={"state": 1})),
+    "no head commit": on_node(lambda n: n["commits"]["nodes"].clear()),
+    "no head commit date": on_node(lambda n: n["commits"]["nodes"][0]["commit"].pop("committedDate")),
+    "no reviewThreads": drop("reviewThreads"),
+    "no comments": drop("comments"),
+    "no reviews": drop("reviews"),
+    "more pages of threads": set_flag(["reviewThreads", "pageInfo"], "hasNextPage"),
+    "more pages of comments": set_flag(["comments", "pageInfo"], "hasPreviousPage"),
+    "more pages of reviews": set_flag(["reviews", "pageInfo"], "hasPreviousPage"),
+    "comment body not a string": in_first("comments", lambda c: c.update(body=None)),
+    "review createdAt missing": in_first("reviews", lambda r: r.pop("createdAt")),
+    "comment author has no __typename": in_first("comments", lambda c: c["author"].pop("__typename")),
+    "comment __typename not a string": in_first("comments", lambda c: c["author"].update(__typename=4)),
+    "review author has no __typename": in_first("reviews", lambda r: r["author"].pop("__typename")),
+    "review __typename not a string": in_first("reviews", lambda r: r["author"].update(__typename=None)),
+    "comment createdAt without a timezone": in_first(
+        "comments", lambda c: c.update(createdAt="2026-12-10T10:00:00")),
+    "review createdAt without a timezone": in_first(
+        "reviews", lambda r: r.update(createdAt="2026-12-10T10:00:00")),
+    "head commit date without a timezone": on_node(
+        lambda n: n["commits"]["nodes"][0]["commit"].update(committedDate="2026-12-10T10:00:00")),
+    "thread id null": in_first("reviewThreads", lambda t: t.update(id=None)),
+    "thread id not a string": in_first("reviewThreads", lambda t: t.update(id=5)),
+}
+GITHUB_DRAFTS = {
+    "draft with more pages of comments": draft_with(
+        lambda n: n["comments"]["pageInfo"].update(hasPreviousPage=True)),
+    "draft with no head commit": draft_with(lambda n: n["commits"]["nodes"].clear()),
+}
+GITHUB_URL_LESS = {
+    "no url": drop("url"),
+    "url not a string": set_to("url", 12),
+}
+GITHUB_CASES = (
+    [pytest.param(case, "repo", id=f"repo-{label}") for label, case in GITHUB_WHOLE_REPO.items()]
+    + [pytest.param(case, "pr", id=f"pr-{label}") for label, case in GITHUB_ONE_PR.items()]
+    + [pytest.param(case, "pr without url", id=f"no-url-{label}") for label, case in GITHUB_URL_LESS.items()]
+    + [pytest.param(case, "draft", id=f"draft-{label}") for label, case in GITHUB_DRAFTS.items()]
+)
+
+
+@pytest.mark.parametrize(("case", "scope"), GITHUB_CASES)
+def test_malformed_github_answers_fail_only_the_unreadable_part(h, case, scope):
+    broken = "acme/broken"
+    h.add_repo(broken, prs=[
+        pr_node(1, broken, threads=[("t-bad", False)], comments=[("c-bad", "rev-a", "hi", AFTER)],
+                reviews=[("r-bad", "rev-a", "COMMENTED", "a note", AFTER)]),
+        ready_pr(2, broken, title="Broken repo ready"),
+        pr_node(3, broken, threads=[("t-3", False)]),
+    ])
+    good = h.add_repo("acme/good", account="good-dev", profile="p2",
+                      prs=[pr_node(5, "acme/good", threads=[("t-good", False)]),
+                           ready_pr(6, "acme/good", title="Good one")])
+    if callable(case):
+        case(h.fake.search[broken])
+    else:
+        h.fake.search[broken] = case
+    last_sent = [pr_url("acme/good", 99)]
+    h.write_state({READY_KEY: last_sent})
+    assert h.run() == (0 if scope == "draft" else 1), h.out
+    inbox = h.inbox()
+    if scope == "draft":
+        assert h.lines_with(pr_url(broken, 1)) == []
+        assert sorted(titles(h.adds())) == ["pr-broken-3", "pr-good-5"]
+        assert pr_url(broken, 2) + " " in inbox
+        assert pr_url("acme/good", 6) + " " in inbox
+        return
+    if scope == "repo":
+        assert placed(h.adds()) == [(wt(good, "feat/pr-5"), "pr-good-5", "p2")]
+        assert len(h.lines_with(broken)) == 1, h.out
+        assert broken not in inbox
+    else:
+        assert sorted(titles(h.adds())) == ["pr-broken-3", "pr-good-5"]
+        assert h.route_lines(pr_url(broken, 2)) == [f"{pr_url(broken, 2)} ready"]
+        assert len(h.route_lines(pr_url(broken, 3))) == 1
+        failed = [line for line in h.lines_with(broken)
+                  if not line.startswith((pr_url(broken, 2) + " ", pr_url(broken, 3) + " "))]
+        assert len(failed) == 1, h.out
+        assert len(failed[0].split()) > 1
+        if scope == "pr":
+            assert pr_url(broken, 1) in failed[0]
+        state = h.snapshot()
+        assert set(state[pr_url(broken, 3)]) == {"t-3"}
+        assert pr_url(broken, 1) not in state
+        assert pr_url(broken, 3) in inbox
+        assert pr_url(broken, 2) + " " not in inbox
+    assert h.sends() == []
+    assert h.snapshot()[READY_KEY] == last_sent
+    assert h.snapshot()["ready:p2"] == [pr_url("acme/good", 6)]
+    assert pr_url("acme/good", 6) + " " in inbox
+
+
+GITHUB_REVIEW_SKIPPED = {
+    1: (dict(draft=True), "draft"),
+    2: (dict(author=Bot("dependabot")), "bot"),
+    3: (dict(author="renovate[bot]"), "bot"),
+    4: (dict(reviews=[(ACCOUNT, "APPROVED", head_of(4))]), "approved by me"),
+    5: (dict(reviews=[(ACCOUNT, "DISMISSED", OLD_HEAD)]), "approved by me"),
+    6: (dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(6))]), "waiting on the author"),
+    7: (dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(7)), ("rev-a", "COMMENTED", head_of(7))]),
+        "waiting on the author"),
+    8: (dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(8)), ("rev-b", "APPROVED", head_of(8))]),
+        "waiting on the author"),
+}
+GITHUB_REVIEW_OFFERED = {
+    10: dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(10)), ("rev-a", "APPROVED", head_of(10))]),
+    11: dict(reviews=[("rev-a", "CHANGES_REQUESTED", OLD_HEAD)]),
+    12: dict(reviews=[("rev-a", "CHANGES_REQUESTED", None)]),
+    13: dict(author=None),
+    14: dict(fork="fork-user/revs"),
+    17: dict(reviews=[(ACCOUNT, "COMMENTED", OLD_HEAD)]),
+    18: dict(reviews=[(ACCOUNT, "COMMENTED", head_of(18)), (ACCOUNT, "COMMENTED", OLD_HEAD)]),
+    19: dict(reviews=[(ACCOUNT, "COMMENTED", None)]),
+    20: dict(reviews=[("rev-a", "COMMENTED", head_of(20))]),
+}
+GITHUB_REVIEW_CURRENT = {
+    15: dict(reviews=[(ACCOUNT, "COMMENTED", head_of(15))]),
+    16: dict(reviews=[(ACCOUNT, "CHANGES_REQUESTED", head_of(16))]),
+    21: dict(reviews=[(ACCOUNT, "COMMENTED", OLD_HEAD), (ACCOUNT, "COMMENTED", head_of(21))]),
+    22: dict(reviews=[(ACCOUNT.upper(), "COMMENTED", head_of(22))]),
+}
+
+
+@pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
+def test_github_review_prs_that_are_skipped_or_current_launch_nothing_and_the_rest_are_batched(h, dry):
+    path = h.add_repo("acme/revs", review_only=True)
+    h.fake.extra_remotes[str(path)] = {"fork-user": "git@github.com:fork-user/revs.git"}
+    h.fake.review_search["acme/revs"] = search_answer(
+        [review_node(n, **kwargs) for n, (kwargs, _) in GITHUB_REVIEW_SKIPPED.items()]
+        + [review_node(n, **kwargs) for n, kwargs in {**GITHUB_REVIEW_OFFERED, **GITHUB_REVIEW_CURRENT}.items()])
+    assert h.run(dry=dry) == 0, h.out
+    assert [name for name, _, _ in h.fake.review_graphql] == ["acme/revs"]
+    for number, (_, why) in GITHUB_REVIEW_SKIPPED.items():
+        url = pr_url("acme/revs", number)
+        assert h.route_lines(url) == [f"{url} skip: {why}"], number
+    if dry:
+        assert len(h.lines_with("would")) == 1, h.out
+        assert h.all_launches() == []
+        assert not h.state.exists()
+        return
+    kickoff = h.fake.kickoffs["review-revs"]
+    keys = h.snapshot() or {}
+    assert urls_in(kickoff) == [f"Review {pr_url('acme/revs', n)} in acme/revs." for n in GITHUB_REVIEW_OFFERED]
+    for number in (*GITHUB_REVIEW_SKIPPED, *GITHUB_REVIEW_CURRENT):
+        url = pr_url("acme/revs", number)
+        assert re.search(re.escape(url) + r"(?!\d)", kickoff) is None, number
+        assert f"review:{url}" not in keys
+        assert re.search(re.escape(url) + r"(?!\d)", h.inbox()) is None, number
+
+
+def test_each_repo_gets_only_the_passes_its_lists_name(h):
+    h.add_repo("acme/both", review_prs=[])
+    h.add_repo("acme/rev-only", account="acct-rev", review_prs=[], review_only=True)
+    h.add_repo("acme/sweep-only")
+    assert h.run() == 0, h.out
+    assert sorted((name, account) for name, account, _ in h.fake.review_graphql) == [
+        ("acme/both", ACCOUNT), ("acme/rev-only", "acct-rev")]
+    assert sorted(name for name, _, _ in h.fake.graphql) == ["acme/both", "acme/sweep-only"]
+    assert {name: call_env["GH_TOKEN"] for name, _, call_env in h.fake.review_graphql} == {
+        "acme/both": f"tok-{ACCOUNT}", "acme/rev-only": "tok-acct-rev"}
+    assert h.lines_with("no PRs to review") == ["acme/both: no PRs to review", "acme/rev-only: no PRs to review"]
+    assert h.all_launches() == []
+
+
+def test_a_review_pass_failure_never_holds_back_the_ready_list(h):
+    h.add_repo(WIDGETS, prs=[ready_pr(1)])
+    h.add_repo("acme/both", prs=[ready_pr(2, "acme/both")], review_prs="<html>502 bad gateway</html>")
+    h.add_repo("acme/rev-bad", review_prs={"errors": [{"message": "rate limited"}]}, review_only=True)
+    with_inbox(h, "s-co")
+    h.write_state({READY_KEY: [pr_url(WIDGETS, 99)]})
+    assert h.run() == 1, h.out
+    assert len(h.lines_with("acme/both:")) == 1, h.out
+    assert len(h.lines_with("acme/rev-bad:")) == 1, h.out
+    assert len(h.inbox_sends()) == 1
+    assert h.snapshot()[READY_KEY] == sorted([pr_url(WIDGETS, 1), pr_url("acme/both", 2)])
+    assert pr_url(WIDGETS, 1) in h.inbox()
+    assert pr_url("acme/both", 2) in h.inbox()
+
+
+def one_review_pr(answer):
+    return answer["data"]["search"]["nodes"][0]
+
+
+def first_review(change):
+    return on_node(lambda node: change(node["reviews"]["nodes"][0]))
+
+
+GITHUB_REVIEW_WHOLE_REPO = {
+    "not json": "<html>502 bad gateway</html>",
+    "error body": {"errors": [{"message": "rate limited"}]},
+    "null data with errors": {"data": None, "errors": [{"message": "x"}]},
+    "no data": {},
+    "no nodes": lambda a: a["data"]["search"].pop("nodes"),
+    "more pages of PRs": lambda a: a["data"]["search"]["pageInfo"].update(hasNextPage=True),
+}
+GITHUB_REVIEW_ONE_PR = {
+    "no isDraft": drop("isDraft"),
+    "isDraft string": set_to("isDraft", "false"),
+    "no headRefOid": drop("headRefOid"),
+    "headRefOid not a string": set_to("headRefOid", 5),
+    "no headRefName": drop("headRefName"),
+    "headRefName null": set_to("headRefName", None),
+    "no number": drop("number"),
+    "number not an int": set_to("number", "1"),
+    "no isCrossRepository": drop("isCrossRepository"),
+    "isCrossRepository not a bool": set_to("isCrossRepository", "no"),
+    "no headRepository": drop("headRepository"),
+    "headRepository not an object": set_to("headRepository", 5),
+    "no author": drop("author"),
+    "author not an object": set_to("author", "rev-a"),
+    "author login missing": on_node(lambda n: n["author"].pop("login")),
+    "author __typename missing": on_node(lambda n: n["author"].pop("__typename")),
+    "no reviews": drop("reviews"),
+    "more than 100 reviews": on_node(lambda n: n["reviews"]["pageInfo"].update(hasPreviousPage=True)),
+    "review author missing": first_review(lambda r: r.pop("author")),
+    "review author not an object": first_review(lambda r: r.update(author="rev-b")),
+    "review author login not a string": first_review(lambda r: r["author"].update(login=None)),
+    "review state missing": first_review(lambda r: r.pop("state")),
+    "review state not a string": first_review(lambda r: r.update(state=3)),
+    "review commit missing": first_review(lambda r: r.pop("commit")),
+    "review commit oid not a string": first_review(lambda r: r.update(commit={"oid": 5})),
+    "review commit not an object": first_review(lambda r: r.update(commit="abc")),
+}
+GITHUB_REVIEW_CASES = (
+    [pytest.param(case, "repo", id=f"repo-{label}") for label, case in GITHUB_REVIEW_WHOLE_REPO.items()]
+    + [pytest.param(case, "pr", id=f"pr-{label}") for label, case in GITHUB_REVIEW_ONE_PR.items()]
+    + [pytest.param(case, "pr without url", id=f"no-url-{label}") for label, case in GITHUB_URL_LESS.items()]
+)
+
+
+@pytest.mark.parametrize(("case", "scope"), GITHUB_REVIEW_CASES)
+def test_malformed_github_review_answers_fail_only_the_unreadable_part(h, case, scope):
+    broken = "acme/broken"
+    h.add_repo(broken, review_only=True, review_prs=[
+        review_node(1, broken, reviews=[("rev-b", "COMMENTED", head_of(1))]),
+        review_node(2, broken, draft=True),
+    ])
+    h.add_repo("acme/good", account="good-dev", review_only=True,
+               review_prs=[review_node(5, "acme/good", draft=True)])
+    if callable(case):
+        case(h.fake.review_search[broken])
+    else:
+        h.fake.review_search[broken] = case
+    assert h.run() == 1, h.out
+    assert sorted(name for name, _, _ in h.fake.review_graphql) == [broken, "acme/good"]
+    good = pr_url("acme/good", 5)
+    assert h.route_lines(good) == [f"{good} skip: draft"]
+    sibling = pr_url(broken, 2)
+    if scope == "repo":
+        assert len(h.lines_with(broken)) == 1, h.out
+        assert h.route_lines(sibling) == []
+    else:
+        assert h.route_lines(sibling) == [f"{sibling} skip: draft"]
+        failed = [line for line in h.lines_with(broken) if not line.startswith(sibling + " ")]
+        assert len(failed) == 1, h.out
+        assert len(failed[0].split()) > 1
+        if scope == "pr":
+            assert failed[0].startswith(pr_url(broken, 1) + " ")
+    assert h.all_launches() == []
+    assert f"review:{pr_url(broken, 1)}" not in (h.snapshot() or {})
+
+
+ADO_REVIEW_SKIPPED = {
+    1: (dict(draft=True), "draft"),
+    2: (dict(creator=ME_SHOP.upper()), "mine"),
+    3: (dict(creator="ci-bot"), "bot"),
+    4: (dict(creator="renovate[bot]"), "bot"),
+    5: (dict(reviewers=[reviewer(ME_SHOP, 10)]), "approved by me"),
+    6: (dict(reviewers=[reviewer(ME_SHOP.upper(), 5)]), "approved by me"),
+    7: (dict(reviewers=[reviewer("rev-a@shop.example", -5)]), "waiting on the author"),
+    8: (dict(reviewers=[reviewer("rev-a@shop.example", 10), reviewer("rev-b@shop.example", -10)]),
+        "waiting on the author"),
+    9: (dict(fork=True), "fork with no remote"),
+}
+ADO_REVIEW_OFFERED = {
+    10: dict(),
+    11: dict(reviewers=[reviewer("rev-a@shop.example", 10)]),
+    12: dict(reviewers=[reviewer(ME_SHOP, 0)]),
+    13: dict(reviewers=[reviewer(ME_SHOP, -5)]),
+    14: dict(reviewers=[reviewer("rev-a@shop.example", 5), reviewer("rev-b@shop.example", 0)]),
+}
+
+
+@pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
+def test_azure_devops_review_prs_that_are_skipped_say_why_and_the_rest_are_batched(h, dry):
+    h.add_shop(review_only=True, review_prs=[
+        ado_review(n, **kwargs) for n, (kwargs, _) in ADO_REVIEW_SKIPPED.items()
+    ] + [ado_review(n, **kwargs) for n, kwargs in ADO_REVIEW_OFFERED.items()])
+    assert h.run(dry=dry) == 0, h.out
+    listings = h.commands(lambda cmd: cmd[:4] == ["az", "repos", "pr", "list"])
+    assert len(listings) == 1
+    listing = listings[0]
+    assert "--creator" not in listing
+    assert option(listing, "--top") == "100"
+    assert option(listing, "--status") == "active"
+    assert option(listing, "--project") == SHOP_PROJECT
+    assert option(listing, "--repository") == SHOP_REPO
+    assert option(listing, "--organization") == SHOP_ORG_URL
+    listing_env = [call_env for cmd, call_env, _ in h.fake.az_calls if cmd == listing][0]
+    assert listing_env["AZURE_CONFIG_DIR"] == str(h.az_dir)
+    assert listing_env["AZURE_EXTENSION_DIR"] == str(h.az_extensions)
+    for number, (_, why) in ADO_REVIEW_SKIPPED.items():
+        assert h.route_lines(shop_url(number)) == [f"{shop_url(number)} skip: {why}"], number
+    if dry:
+        assert len(h.lines_with("would")) == 1, h.out
+        assert h.all_launches() == []
+        assert not h.state.exists()
+        return
+    kickoff = h.fake.kickoffs[f"review-{SHOP_REPO}"]
+    keys = h.snapshot() or {}
+    assert urls_in(kickoff) == [f"Review {shop_url(n)} in {SHOP_NAME}." for n in ADO_REVIEW_OFFERED]
+    for number in ADO_REVIEW_SKIPPED:
+        assert re.search(re.escape(shop_url(number)) + r"(?!\d)", kickoff) is None, number
+        assert f"review:{shop_url(number)}" not in keys
+
+
+def without(*path):
+    def change(pr):
+        target = pr
+        for key in path[:-1]:
+            target = target[key]
+        del target[path[-1]]
+    return change
+
+
+def ado_on_node(change):
+    return lambda answer: change(answer[0])
+
+
+def ado_set_to(key, value):
+    return ado_on_node(lambda node: node.update({key: value}))
+
+
+def ado_first_reviewer(change):
+    return ado_on_node(lambda node: change(node["reviewers"][0]))
+
+
+def pad_to_100(answer):
+    answer.extend(ado_review(n, draft=True) for n in range(3, 101))
+
+
+ADO_REVIEW_WHOLE_REPO = {
+    "not json": "<html>502 bad gateway</html>",
+    "not a list": {"value": []},
+    "null": "null",
+    "100 PRs": pad_to_100,
+}
+ADO_REVIEW_ONE_PR = {
+    "no isDraft": ado_on_node(without("isDraft")),
+    "isDraft string": ado_set_to("isDraft", "false"),
+    "no createdBy": ado_on_node(without("createdBy")),
+    "createdBy not an object": ado_set_to("createdBy", "dev-x@shop.example"),
+    "createdBy uniqueName missing": ado_on_node(without("createdBy", "uniqueName")),
+    "createdBy uniqueName null": ado_on_node(lambda n: n["createdBy"].update(uniqueName=None)),
+    "no reviewers": ado_on_node(without("reviewers")),
+    "reviewers not a list": ado_set_to("reviewers", {}),
+    "reviewer not an object": ado_set_to("reviewers", ["rev-b@shop.example"]),
+    "reviewer uniqueName missing": ado_first_reviewer(lambda r: r.pop("uniqueName")),
+    "reviewer uniqueName null": ado_first_reviewer(lambda r: r.update(uniqueName=None)),
+    "reviewer vote missing": ado_first_reviewer(lambda r: r.pop("vote")),
+    "reviewer vote not an int": ado_first_reviewer(lambda r: r.update(vote="10")),
+    "no lastMergeSourceCommit": ado_on_node(without("lastMergeSourceCommit")),
+    "lastMergeSourceCommit not an object": ado_set_to("lastMergeSourceCommit", "abc"),
+    "commitId missing": ado_on_node(without("lastMergeSourceCommit", "commitId")),
+    "commitId not a string": ado_on_node(lambda n: n["lastMergeSourceCommit"].update(commitId=5)),
+    "no sourceRefName": ado_on_node(without("sourceRefName")),
+    "sourceRefName not a string": ado_set_to("sourceRefName", None),
+}
+ADO_REVIEW_URL_LESS = {
+    "no pullRequestId": ado_on_node(without("pullRequestId")),
+    "pullRequestId not an int": ado_set_to("pullRequestId", "1"),
+}
+ADO_REVIEW_CASES = (
+    [pytest.param(case, "repo", id=f"repo-{label}") for label, case in ADO_REVIEW_WHOLE_REPO.items()]
+    + [pytest.param(case, "pr", id=f"pr-{label}") for label, case in ADO_REVIEW_ONE_PR.items()]
+    + [pytest.param(case, "pr without url", id=f"no-url-{label}") for label, case in ADO_REVIEW_URL_LESS.items()]
+)
+
+
+@pytest.mark.parametrize(("case", "scope"), ADO_REVIEW_CASES)
+def test_malformed_azure_devops_review_answers_fail_only_the_unreadable_part(h, case, scope):
+    h.add_shop(review_only=True, review_prs=[
+        ado_review(1, reviewers=[reviewer("rev-b@shop.example", 0)]),
+        ado_review(2, draft=True),
+    ])
+    h.add_ledger(review_only=True, account="good-dev", review_prs=[ado_review(5, draft=True)])
+    if callable(case):
+        case(h.fake.az_review_prs[SHOP_REPO])
+    else:
+        h.fake.az_review_prs[SHOP_REPO] = case
+    assert h.run() == 1, h.out
+    listed = [option(cmd, "--repository") for cmd in h.commands(
+        lambda cmd: cmd[:4] == ["az", "repos", "pr", "list"] and "--creator" not in cmd)]
+    assert sorted(listed) == sorted([SHOP_REPO, LEDGER_REPO])
+    good = ledger_url(5)
+    assert h.route_lines(good) == [f"{good} skip: draft"]
+    sibling = shop_url(2)
+    mentions = [line for line in h.lines if line.startswith(f"{SHOP_NAME}:") or f"/_git/{SHOP_REPO}/" in line]
+    if scope == "repo":
+        assert len(mentions) == 1, h.out
+        assert h.route_lines(sibling) == []
+        assert mentions[0].startswith(f"{SHOP_NAME}: ")
+    else:
+        assert h.route_lines(sibling) == [f"{sibling} skip: draft"]
+        failed = [line for line in mentions if not line.startswith(sibling + " ")]
+        assert len(failed) == 1, h.out
+        assert len(failed[0].split()) > 1
+        if scope == "pr":
+            assert failed[0].startswith(shop_url(1) + " ")
+    assert h.all_launches() == []
+    assert f"review:{shop_url(1)}" not in (h.snapshot() or {})
+
+
+def test_unreadable_state_and_nothing_to_do(h):
+    h.add_repo(prs=[])
+    assert h.run() == 0, h.out
+    assert "no open PRs" in h.out
+    assert h.all_launches() == []
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", "null", '"text"', '{"u": "x"}', '{"u": [1]}'])
+def test_a_state_file_that_is_not_a_map_of_string_lists_fails_the_run_and_changes_nothing(h, text):
+    h.add_repo(prs=[comment_on(1), pr_node(2, decision="APPROVED")])
+    h.write_state(text)
+    assert h.run() == 1
+    assert "state.json" in h.out
+    assert h.all_launches() == []
+    assert h.state_text() == text
+
+
+def test_state_is_saved_atomically_after_each_pr(h):
+    h.add_repo(prs=[comment_on(1), comment_on(2)])
+    with mock.patch("os.replace", wraps=os.replace) as replace:
+        assert h.run() == 0, h.out
+    assert str(h.state) in [str(call.args[1]) for call in replace.call_args_list]
+    assert h.fake.state_at_launch[0] is None
+    assert [key for key in h.fake.state_at_launch[1] if not key.startswith("lines:")] == [pr_url(WIDGETS, 1)]
+    assert set(os.listdir(h.state_dir)) - {"kickoffs"} == {"state.json"}
+    assert set(json.loads(h.state.read_text())) == {pr_url(WIDGETS, 1), pr_url(WIDGETS, 2)}
+
+
+LIST_ANSWERS = {
+    "exit 1": (1, "", "aoe: daemon not running"),
+    "not json": (0, "<<junk>>", ""),
+    "not a list": (0, '{"id": "x"}', ""),
+    "session without its keys": (0, '[{"id": "x"}]', ""),
+}
+
+
+@pytest.mark.parametrize("answer", LIST_ANSWERS.values(), ids=list(LIST_ANSWERS))
+def test_aoe_list_failure_fails_only_the_pr_that_needed_it(h, answer):
+    h.add_repo(prs=[comment_on(1)])
+    h.fake.list_result = answer
+    h.write_state({pr_url(WIDGETS, 1): ["old"]})
+    before = h.state_text()
+    assert h.run() == 1
+    assert len(h.failure_lines(pr_url(WIDGETS, 1))) == 1, h.out
+    assert ["aoe", "list", "--json", "--all", "-p", "work"] in [c for c, _ in h.fake.calls]
+    assert h.launches() == []
+    assert h.state_text() == before
+
+
+@pytest.mark.parametrize("answer", LIST_ANSWERS.values(), ids=list(LIST_ANSWERS))
+def test_aoe_list_failure_fails_the_inbox_message_with_one_line(h, answer):
+    h.add_repo(prs=[ready_pr(1)])
+    h.fake.list_result = answer
+    assert h.run() == 1
+    assert len(h.lines_with("pr-sweep")) == 1, h.out
+    assert h.all_launches() == []
+    assert not h.state.exists()
+
+
+def test_a_kickoffs_folder_that_is_a_file_fails_only_the_pr_that_needs_a_new_session(h):
+    url = lambda n: pr_url(WIDGETS, n)
+    h.add_repo(prs=[comment_on(1), comment_on(2), ready_pr(3)])
+    h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
+    with_inbox(h, "s-ready")
+    h.state_dir.mkdir(parents=True)
+    h.kickoffs.write_text("not a directory")
+    assert h.run() == 1, h.out
+    assert len(h.failure_lines(url(1))) == 1, h.out
+    assert h.adds() == []
+    assert [send[4] for send in h.sends()] == ["s-two"]
+    assert [send[4] for send in h.inbox_sends()] == ["s-ready"]
+    assert url(3) + " " in h.inbox_sends()[0][5]
+    assert h.snapshot() == {url(2): ["c-2"], READY_KEY: [url(3)]}
+
+
+def test_a_kickoffs_folder_that_is_a_file_fails_an_inbox_message_that_needs_a_new_session(h):
+    h.add_repo(prs=[ready_pr(1)])
+    h.state_dir.mkdir(parents=True)
+    h.kickoffs.write_text("not a directory")
+    assert h.run() == 1, h.out
+    assert len(h.lines_with("pr-sweep")) == 1, h.out
+    assert h.all_launches() == []
+    assert READY_KEY not in h.state_text()
+
+
+def test_a_failed_state_save_is_reported_and_the_run_goes_on(h):
+    h.add_repo(prs=[comment_on(1), comment_on(2), ready_pr(3)])
+    h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
+    with_inbox(h, "s-ready")
+    h.write_state({pr_url(WIDGETS, 9): ["old"]})
+    before = h.state_text()
+    with mock.patch("os.replace", side_effect=OSError("disk full")):
+        assert h.run() == 1
+    assert any(pr_url(WIDGETS, 1) in line and "disk full" in line for line in h.lines), h.out
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert [send[4] for send in h.sends()] == ["s-two"]
+    assert [send[4] for send in h.inbox_sends()] == ["s-ready"]
+    assert h.state_text() == before
+
+
+def prune_setup(h):
+    gadgets, broken = "acme/gadgets", "acme/broken"
+    url = pr_url
+    before = {
+        url(WIDGETS, 1): ["old"], url(WIDGETS, 2): ["draft"], url(WIDGETS, 9): ["gone"],
+        url(gadgets, 4): ["gone-too"], url("acme/widgets-extra", 1): ["other"], url(broken, 3): ["kept"],
+        READY_KEY: [url(WIDGETS, 1)],
+    }
+    h.add_repo(prs=[ready_pr(1), ready_pr(2, draft=True)])
+    h.add_repo(gadgets, account="acct-two", prs=[])
+    h.add_repo(broken, account="acct-three", prs=[ready_pr(3, broken)])
+    h.fake.search[broken] = {"errors": [{"message": "rate limited"}]}
+    h.write_state(before)
+    pruned = {key: ids for key, ids in before.items() if key not in (url(WIDGETS, 9), url(gadgets, 4))}
+    return before, pruned
+
+
+def test_state_entries_of_closed_prs_are_pruned_for_each_repo_that_listed_completely(h):
+    before, pruned = prune_setup(h)
+    assert h.run() == 1, h.out
+    assert h.all_launches() == []
+    assert h.snapshot() == pruned
+
+
+def test_a_dry_run_leaves_closed_pr_state_alone_when_another_repo_fails(h):
+    before, _ = prune_setup(h)
+    assert h.run(dry=True) == 1, h.out
+    assert h.state_text() == json.dumps(before)
+
+
+def test_state_entries_are_not_pruned_on_a_dry_run(h):
+    h.add_repo(prs=[ready_pr(1), ready_pr(2, draft=True)])
+    kept = {pr_url(WIDGETS, 1): ["old"], pr_url(WIDGETS, 9): ["gone"], READY_KEY: [pr_url(WIDGETS, 1)]}
+    h.write_state(kept)
+    text = h.state_text()
+    assert h.run(dry=True) == 0, h.out
+    assert h.state_text() == text
+    assert h.route_lines(pr_url(WIDGETS, 1)) == [f"{pr_url(WIDGETS, 1)} ready"]
+
+
+@pytest.mark.parametrize("kind", ["no url", "failed save"])
+def test_state_pruning_skips_an_unreadable_listing_and_reports_a_failed_save(h, kind):
+    unreadable = ready_pr(2)
+    if kind == "no url":
+        del unreadable["url"]
+    h.add_repo(prs=[ready_pr(1), unreadable] if kind == "no url" else [ready_pr(1)])
+    kept = {pr_url(WIDGETS, 1): ["old"], pr_url(WIDGETS, 9): ["gone"], READY_KEY: [pr_url(WIDGETS, 1)]}
+    h.write_state(kept)
+    text = h.state_text()
+    if kind == "failed save":
+        with mock.patch("os.replace", side_effect=OSError("disk full")):
+            assert h.run() == 1
+        assert "cannot save" in h.out
+        assert h.state_text() == text
+    else:
+        assert h.run() == 1, h.out
+        assert h.snapshot() == kept
+    assert h.all_launches() == []
+
+
+def test_each_sweep_repo_runs_with_its_profile_and_account_at_its_configured_checkout(h):
+    cases = [
+        ("acme/widgets", "p1", "acct-a", None),
+        ("acme/gadgets", "p2", "acct-b", None),
+        ("acme/gizmos", "p1", "acct-a", None),
+        ("acme/dotfiles", "p2", "acct-b", h.tmp / "elsewhere" / "dotfiles"),
+        ("acme/nested", "p1", "acct-a", h.checkouts / "group" / "nested"),
+    ]
+    expected, queried = [], []
+    for number, (name, profile, account, where) in enumerate(cases, 1):
+        path = h.add_repo(name, account=account, profile=profile, where=where,
+                          prs=[pr_node(number, name, threads=[(f"t{number}", False)])])
+        title = f"pr-{name.split('/')[1]}-{number}"
+        expected.append((wt(path, f"feat/pr-{number}"), title, profile))
+        queried.append((name, account))
+    assert h.run() == 0, h.out
+    assert sorted(placed(h.adds())) == sorted(expected)
+    assert sorted((name, account) for name, account, _ in h.fake.graphql) == sorted(queried)
+
+
+def test_ado_prs_are_listed_per_creator_with_the_repo_azure_dirs_and_keyed_by_url(h):
+    shop = h.add_shop(prs=[ado_pr(101), ado_pr(102, draft=True), ado_pr(103)])
+    h.fake.az_threads[101] = threads_answer(thread(1, [comment(11, REV_A)]))
+    h.fake.az_threads[102] = threads_answer(thread(1, [comment(11, REV_A)]))
+    ledger = h.add_ledger(prs=[ado_pr(201, creator=ME_LEDGER)])
+    h.fake.az_threads[201] = threads_answer(thread(2, [comment(21, person("rev@ledger.example"))]))
+    assert h.run() == 0, h.out
+    assert set(h.snapshot() or {}) == {shop_url(101), ledger_url(201)}
+    assert h.snapshot()[shop_url(101)] == ["thread:1:11"]
+    assert shop_url(101) == "https://dev.azure.com/example-org/Shop/_git/storefront/pullrequest/101"
+    assert ledger_url(201) == "https://dev.azure.com/second-org/Back%20Office/_git/ledger-api/pullrequest/201"
+    assert h.route_lines(shop_url(102)) == []
+    assert h.route_lines(shop_url(103)) == [f"{shop_url(103)} wait: not approved (no review)"]
+    assert sorted(placed(h.adds())) == sorted([
+        (wt(shop, "feat/ado-101"), "pr-storefront-101", "work"),
+        (wt(ledger, "feat/ado-201"), "pr-ledger-api-201", "work")])
+    assert shop_url(101) in h.fake.kickoffs["pr-storefront-101"]
+    listing = {option(cmd, "--repository", "-r"): cmd for cmd, _, _ in h.fake.az_calls
+               if cmd[:4] == ["az", "repos", "pr", "list"]}
+    assert set(listing) == {SHOP_REPO, LEDGER_REPO}
+    for repo, user, org_url, project in ((SHOP_REPO, ME_SHOP, SHOP_ORG_URL, SHOP_PROJECT),
+                                         (LEDGER_REPO, ME_LEDGER, LEDGER_ORG_URL, "Back Office")):
+        cmd = listing[repo]
+        assert option(cmd, "--creator") == user
+        assert option(cmd, "--status") == "active"
+        assert any(part.rstrip("/") == org_url for part in cmd), cmd
+        assert project in cmd
+    shop_calls = [(cmd, call_env) for cmd, call_env, _ in h.fake.az_calls
+                  if SHOP_REPO in " ".join(cmd) or "example-org" in " ".join(cmd)]
+    assert len(shop_calls) >= 4
+    for cmd, call_env in shop_calls:
+        assert call_env["AZURE_CONFIG_DIR"] == str(h.az_dir), cmd
+        assert call_env["AZURE_EXTENSION_DIR"] == str(h.az_extensions), cmd
+    for cmd, call_env, _ in h.fake.az_calls:
+        if LEDGER_REPO in " ".join(cmd) or "second-org" in " ".join(cmd):
+            assert "AZURE_CONFIG_DIR" not in (call_env or {}), cmd
+            assert "AZURE_EXTENSION_DIR" not in (call_env or {}), cmd
+    shows = [call_env for cmd, call_env, _ in h.fake.az_calls if cmd[:3] == ["az", "account", "show"]]
+    assert len(shows) == 2
+
+
+def test_ado_state_pruning_keeps_other_hosts_and_repos(h):
+    before = {
+        shop_url(101): ["old"], shop_url(102): ["draft"], shop_url(999): ["gone"], ledger_url(888): ["gone-ledger"],
+        ado_url_other(7): ["other repo"], pr_url(WIDGETS, 4): ["github"],
+    }
+    h.add_shop(prs=[ado_pr(101), ado_pr(102, draft=True), ado_pr(103)])
+    h.fake.az_threads[101] = threads_answer(thread(1, [comment(11, REV_A)]))
+    h.add_ledger(prs=[ado_pr(201, creator=ME_LEDGER)])
+    h.add_repo(prs=[ready_pr(4)])
+    h.write_state(before)
+    assert h.run() == 0, h.out
+    pruned = {key: ids for key, ids in before.items() if key not in (shop_url(999), ledger_url(888))}
+    assert h.snapshot() == {**pruned, shop_url(101): ["old", "thread:1:11"], "ready:work": [pr_url(WIDGETS, 4)]}
+
+
+def ado_url_other(number):
+    return shop_url(number).replace(SHOP_REPO, "other-repo")
+
+
+def test_ado_receive_items_and_the_ready_rule(h):
+    approved = [reviewer(REV_A["uniqueName"], 10)]
+    bot = person("ci-bot")
+    build_ok = [policy("Build", "approved")]
+    merge_rejected = policy("Require a merge strategy", "rejected")
+    prs = {
+        201: (ado_pr(201), threads_answer(
+            thread(1, [comment(11, REV_A)]),
+            thread(2, [comment(21, REV_A), comment(22, REV_B)], status="pending"),
+            thread(3, [comment(31, REV_A)], status="fixed"),
+            thread(4, [comment(41, REV_A)], deleted=True),
+            thread(5, [comment(51, REV_A, kind="system"), comment(52, REV_B)]),
+            thread(6, [comment(61, REV_A), comment(62, ME)]),
+            thread(7, [comment(71, REV_A), comment(72, BUILD_BOT)]),
+            thread(8, [comment(81, ME), comment(82, REV_B)]),
+            thread(9, [comment(91, REV_A), comment(92, bot)]),
+        ), []),
+        202: (ado_pr(202, reviewers=[*approved, reviewer(REV_B["uniqueName"], -5)]), None, []),
+        203: (ado_pr(203, reviewers=[reviewer(REV_B["uniqueName"], -10)]), None, []),
+        204: (ado_pr(204, reviewers=approved), None, [policy("Build", "rejected"), merge_rejected]),
+        205: (ado_pr(205, reviewers=approved), None,
+              [policy("Build", "rejected", enabled=False), policy("Build", "rejected", deleted=True)]),
+        206: (ado_pr(206, reviewers=[reviewer(REV_A["uniqueName"], 5)]), None, []),
+        207: (ado_pr(207, reviewers=approved), None, [*build_ok, merge_rejected]),
+        208: (ado_pr(208, reviewers=approved), None, [policy("Build", "queued")]),
+        209: (ado_pr(209, reviewers=approved), None, [policy("Build", "running")]),
+        210: (ado_pr(210), None, []),
+        211: (ado_pr(211, reviewers=approved, merge="queued"), None, []),
+        212: (ado_pr(212, reviewers=approved), threads_answer(thread(1, [comment(121, REV_A), comment(122, ME)])), []),
+        213: (ado_pr(213, reviewers=approved),
+              threads_answer(thread(1, [comment(131, REV_A), comment(132, BUILD_BOT)], status="pending")), []),
+        214: (ado_pr(214, reviewers=approved),
+              threads_answer(thread(1, [comment(141, REV_A)], status="fixed"),
+                             thread(2, [comment(142, REV_A)], status="closed")), []),
+        215: (ado_pr(215, reviewers=[reviewer(REV_A["uniqueName"], 0)]), None, []),
+    }
+    h.add_shop(prs=[pr for pr, _, _ in prs.values()])
+    for number, (_, threads, policies) in prs.items():
+        if threads:
+            h.fake.az_threads[number] = threads
+        h.fake.az_policies[number] = policies
+    waits = {
+        208: "wait: checks pending", 209: "wait: checks pending", 210: "wait: not approved (no review)",
+        211: "wait: mergeability unknown", 212: "wait: unresolved threads", 213: "wait: unresolved threads",
+        215: "wait: not approved (no review)",
+    }
+    assert h.run(dry=True) == 0, h.out
+    for number in (201, 202, 203, 204):
+        lines = h.route_lines(shop_url(number))
+        assert len(lines) == 1, h.out
+        assert lines[0].split(" ", 1)[1].startswith("receive"), lines
+    for number in (205, 206, 207, 214):
+        assert h.route_lines(shop_url(number)) == [f"{shop_url(number)} ready"], number
+    for number, text in waits.items():
+        assert h.route_lines(shop_url(number)) == [f"{shop_url(number)} {text}"], number
+    assert not h.state.exists()
+    assert h.run() == 0, h.out
+    reviewer_b = REV_B["uniqueName"]
+    assert h.snapshot() == {
+        shop_url(201): ["thread:1:11", "thread:2:22", "thread:8:82"],
+        shop_url(202): [f"vote:{reviewer_b}:-5"],
+        shop_url(203): [f"vote:{reviewer_b}:-10"],
+        shop_url(204): [f"ci:{ado_sha(204)}"],
+        "ready:work": sorted(shop_url(number) for number in (205, 206, 207, 214)),
+    }
+    assert h.run() == 0, h.out
+    assert h.route_lines(shop_url(202)) == [f"{shop_url(202)} wait: not approved (CHANGES_REQUESTED)"]
+    assert h.route_lines(shop_url(204)) == [f"{shop_url(204)} wait: checks failure"]
+
+
+@pytest.mark.parametrize("status", ["failure", "rejectedByPolicy"])
+def test_an_ado_pr_that_was_ready_stops_being_ready_on_a_failed_or_rejected_merge_status(h, status):
+    url = shop_url(401)
+    h.add_shop(prs=[ado_ready(401, merge=status)])
+    with_inbox(h, "s-co")
+    h.write_state({READY_KEY: [url]})
+    assert h.run() == 0, h.out
+    lines = h.route_lines(url)
+    assert len(lines) == 1, h.out
+    assert lines[0].split(" ", 1)[1].startswith("wait: not mergeable"), lines
+    assert READY_KEY not in (h.snapshot() or {})
+    assert len(h.inbox_sends()) == 1
+    assert "nothing is ready now" in h.inbox_sends()[0][5]
+
+
+@pytest.mark.parametrize("status", ["queued", "notSet"])
+def test_an_ado_pr_that_was_ready_stays_ready_while_its_merge_status_is_queued_or_not_set(h, status):
+    url = shop_url(401)
+    h.add_shop(prs=[ado_ready(401, merge=status)])
+    with_inbox(h, "s-co")
+    h.write_state({READY_KEY: [url]})
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} ready"]
+    assert h.inbox_deliveries() == 0
+    assert h.snapshot() == {READY_KEY: [url]}
+
+
+def test_an_ado_pr_without_a_merge_status_counts_as_unknown(h):
+    url = shop_url(401)
+    node = ado_ready(401)
+    del node["mergeStatus"]
+    h.add_shop(prs=[node])
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} wait: mergeability unknown"]
+    h.write_state({READY_KEY: [url]})
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} ready"]
+
+
+def test_an_ado_build_policy_that_is_not_applicable_counts_as_green(h):
+    url = shop_url(401)
+    h.add_shop(prs=[ado_ready(401)])
+    h.fake.az_policies[401] = [policy("Build", "notApplicable"), policy("Build", "approved")]
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} ready"]
+    assert h.snapshot()[READY_KEY] == [url]
+
+
+AZ_WHOLE_REPO = {
+    "not json": "<html>sign in</html>",
+    "error object": {"message": "TF401019: no such repository", "typeKey": "GitRepositoryNotFoundException"},
+    "az exits 1": done(1, "", "ERROR: az-boom"),
+    "az times out": done(124, "", "timed out after 60s"),
+}
+AZ_ONE_PR = {
+    "no pullRequestId": without("pullRequestId"),
+    "no commit id": without("lastMergeSourceCommit", "commitId"),
+    "no lastMergeSourceCommit": without("lastMergeSourceCommit"),
+    "no sourceRefName": without("sourceRefName"),
+    "no title": without("title"),
+    "no reviewers": without("reviewers"),
+}
+AZ_OTHER_CALLS = {
+    "threads not json": ("az_threads", "<html>sign in</html>"),
+    "threads error object": ("az_threads", {"message": "TF401019", "typeKey": "x"}),
+    "threads without value": ("az_threads", {"count": 0}),
+    "policies not json": ("az_policies", "<html>sign in</html>"),
+    "policies error object": ("az_policies", {"message": "TF401019", "typeKey": "x"}),
+}
+AZ_CASES = (
+    [pytest.param(label, case, "repo", id=f"repo-{label}") for label, case in AZ_WHOLE_REPO.items()]
+    + [pytest.param(label, case, "pr", id=f"pr-{label}") for label, case in AZ_ONE_PR.items()]
+    + [pytest.param(label, case, "call", id=f"call-{label}") for label, case in AZ_OTHER_CALLS.items()]
+)
+
+
+@pytest.mark.parametrize(("label", "case", "scope"), AZ_CASES)
+def test_malformed_az_output_fails_only_that_repo_or_pr(h, label, case, scope):
+    broken = ado_ready(301)
+    if scope == "pr":
+        case(broken)
+    h.add_shop(prs=[broken, ado_pr(302)])
+    h.fake.az_threads[302] = threads_answer(thread(1, [comment(11, REV_A)]))
+    h.add_ledger(prs=[ado_pr(401, creator=ME_LEDGER)])
+    h.fake.az_threads[401] = threads_answer(thread(2, [comment(21, person("rev@ledger.example"))]))
+    if scope == "repo":
+        h.fake.az_prs[SHOP_REPO] = case
+    if scope == "call":
+        getattr(h.fake, case[0])[301] = case[1]
+    assert h.run() == 1, h.out
+    found = sorted(titles(h.adds()))
+    if scope == "repo":
+        assert found == ["pr-ledger-api-401"]
+        assert len(h.lines_with(SHOP_REPO)) == 1, h.out
+        assert set(h.snapshot() or {}) == {ledger_url(401)}
+        return
+    assert found == ["pr-ledger-api-401", "pr-storefront-302"]
+    assert set(h.snapshot() or {}) == {shop_url(302), ledger_url(401)}
+    if label == "no pullRequestId":
+        failed = [line for line in h.lines_with(SHOP_REPO) if shop_url(302) not in line]
+    else:
+        failed = h.failure_lines(shop_url(301))
+    assert len(failed) == 1, h.out
+    assert len(failed[0].split()) > 1
+
+
+def test_an_az_answer_with_an_empty_pr_list_and_a_pr_without_threads_sweep_clean(h):
+    h.add_shop(prs=[])
+    h.add_ledger(prs=[ado_ready(401, creator=ME_LEDGER)])
+    h.fake.az_threads[401] = threads_answer()
+    assert h.run() == 0, h.out
+    assert h.route_lines(ledger_url(401)) == [f"{ledger_url(401)} ready"]
+    assert h.snapshot()["ready:work"] == [ledger_url(401)]
+
+
+@pytest.mark.parametrize("answer", [done(1, "", "ERROR: az-login-boom"), done(0, "")], ids=["exit 1", "prints nothing"])
+def test_a_failing_az_account_is_asked_once_per_org_and_fails_that_orgs_repos(h, answer):
+    h.add_shop(prs=[ado_pr(101)])
+    h.add_ado(SHOP_ORG, SHOP_PROJECT, "other-api", prs=[ado_pr(102)], azure=True)
+    h.add_ledger(prs=[ado_pr(401, creator=ME_LEDGER)])
+    h.fake.az_threads[401] = threads_answer(thread(2, [comment(21, person("rev@ledger.example"))]))
+    h.fake.az_user_fail["shop"] = answer
+    assert h.run() == 1, h.out
+    shows = [call_env for cmd, call_env, _ in h.fake.az_calls if cmd[:3] == ["az", "account", "show"]
+             and ".azure-shop" in (call_env or {}).get("AZURE_CONFIG_DIR", "")]
+    assert len(shows) == 1
+    named = [line for line in h.lines if SHOP_ORG in line or SHOP_REPO in line or "other-api" in line]
+    assert len(named) >= 2, h.out
+    listed = [option(cmd, "--repository", "-r") for cmd, _, _ in h.fake.az_calls
+              if cmd[:4] == ["az", "repos", "pr", "list"]]
+    assert listed == [LEDGER_REPO]
+    assert titles(h.adds()) == ["pr-ledger-api-401"]
+    assert set(h.snapshot() or {}) == {ledger_url(401)}
+
+
+def test_a_merge_conflict_is_a_receive_item_sent_once_per_head(h):
+    h.add_repo(prs=[ready_pr(31, mergeable="CONFLICTING")])
+    h.add_shop(prs=[ado_ready(32, merge="conflicts")])
+    h.fake.sessions["work"] = [session("s-31", "pr-widgets-31"), session("s-32", "pr-storefront-32")]
+    github, ado = pr_url(WIDGETS, 31), shop_url(32)
+    assert h.run() == 0, h.out
+    assert sorted(send[4] for send in h.sends()) == ["s-31", "s-32"]
+    assert h.snapshot()[github] == ["conflict:" + head_of(31)]
+    assert h.snapshot()[ado] == ["conflict:" + ado_sha(32)]
+    assert h.run() == 0, h.out
+    assert len(h.sends()) == 2
+    assert h.route_lines(github) == [f"{github} wait: not mergeable (CONFLICTING)"]
+    assert h.route_lines(ado) == [f"{ado} wait: not mergeable (CONFLICTING)"]
+    moved = ready_pr(31, mergeable="CONFLICTING")
+    moved["headRefOid"] = "ab" * 20
+    h.fake.search[WIDGETS] = search_answer([moved])
+    h.fake.az_prs[SHOP_REPO] = [ado_ready(32, merge="conflicts", generation=1)]
+    assert h.run() == 0, h.out
+    assert len(h.sends()) == 4
+    assert h.snapshot()[github] == ["conflict:" + head_of(31), "conflict:" + "ab" * 20]
+    assert h.snapshot()[ado] == ["conflict:" + ado_sha(32), "conflict:" + ado_sha(32, 1)]
+
+
+def test_a_fourth_red_head_goes_to_the_inbox_once_not_to_receive(h):
+    h.add_repo(prs=[pr_node(41, rollup="FAILURE"), pr_node(42, rollup="FAILURE")])
+    h.fake.sessions["work"] = [session("s-41", "pr-widgets-41"), session("s-42", "pr-widgets-42")]
+    with_inbox(h, "s-co")
+    url = lambda number: pr_url(WIDGETS, number)
+    h.write_state({
+        url(41): ["c-old", "ci:" + "a1" * 20, "ci:" + "a2" * 20, "ci:" + "a3" * 20],
+        url(42): ["ci:" + "b1" * 20, "ci:" + "b2" * 20],
+    })
+    message = f"{url(41)}: red CI after 3 rounds, needs you"
+    assert h.run() == 0, h.out
+    assert [send[4] for send in h.sends()] == ["s-42"]
+    assert "ci:" + head_of(42) in h.snapshot()[url(42)]
+    assert h.inbox().count(message) == 1
+    assert url(42) + ": red CI" not in h.inbox()
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 1
+    assert len(h.sends()) == 1
+    moved = pr_node(41, rollup="FAILURE")
+    moved["headRefOid"] = "c4" * 20
+    h.fake.search[WIDGETS] = search_answer([moved, pr_node(42, rollup="FAILURE")])
+    assert h.run() == 0, h.out
+    assert len(h.sends()) == 1
+    assert h.inbox().count(message) == 2
+
+
+def test_the_ci_round_cap_follows_the_setting(h):
+    h.extra["ci_rounds"] = 1
+    h.add_repo(prs=[pr_node(41, rollup="FAILURE")])
+    h.fake.sessions["work"] = [session("s-41", "pr-widgets-41")]
+    with_inbox(h, "s-co")
+    h.write_state({pr_url(WIDGETS, 41): ["ci:" + "a1" * 20]})
+    assert h.run() == 0, h.out
+    assert h.sends() == []
+    assert f"{pr_url(WIDGETS, 41)}: red CI after 1 rounds, needs you" in h.inbox()
+
+
+def test_an_existing_worktree_is_used_and_a_live_session_needs_none(h):
+    path = h.add_repo(prs=[pr_node(9, branch="feat/other", threads=[("t9", False)]),
+                           pr_node(10, threads=[("t10", False)])])
+    h.fake.sessions["work"] = [session("s-10", "pr-widgets-10")]
+    existing = h.worktree_with(path, "feat/other")
+    assert h.run() == 0, h.out
+    assert placed(h.adds()) == [(str(existing), "pr-widgets-9", "work")]
+    assert [send[4] for send in h.sends()] == ["s-10"]
+    assert h.git_commands("fetch") == []
+    assert h.git_commands("worktree", "add") == []
+
+
+def test_a_missing_worktree_is_created_after_a_fetch_that_cannot_prompt(h):
+    path = h.add_repo(prs=[pr_node(9, branch="fix/deep/er", threads=[("t9", False)])])
+    assert h.run() == 0, h.out
+    target = wt(path, "fix/deep/er")
+    assert target == f"{path}-worktrees/fix-deep-er"
+    assert placed(h.adds()) == [(target, "pr-widgets-9", "work")]
+    assert Path(target).is_dir()
+    fetches = [(cmd, call_env) for cmd, call_env in h.fake.git_calls if cmd[3] == "fetch"]
+    assert len(fetches) == 1
+    cmd, call_env = fetches[0]
+    assert cmd[2] == str(path)
+    assert cmd[-2:] == ["origin", "fix/deep/er"]
+    assert (call_env or {}).get("GIT_TERMINAL_PROMPT") == "0"
+    assert "BatchMode=yes" in " ".join(cmd) + " " + " ".join((call_env or {}).values())
+    adds = h.git_commands("worktree", "add")
+    assert len(adds) == 1
+    assert adds[0][2] == str(path)
+    assert adds[0][-2:] == [target, "fix/deep/er"]
+    calls = [call for call, _ in h.fake.calls]
+    assert calls.index(cmd) < calls.index(adds[0]) < calls.index(h.adds()[0].cmd)
+    assert h.fake.moved == []
+    assert h.run() == 0, h.out
+    assert len(h.git_commands("worktree", "add")) == 1
+
+
+def test_a_local_branch_behind_origin_is_fast_forwarded_before_the_session_opens(h):
+    path = h.add_repo(prs=[pr_node(9, branch="feat/behind", threads=[("t9", False)])])
+    h.fake.branch_state["feat/behind"] = "behind"
+    assert h.run() == 0, h.out
+    assert placed(h.adds()) == [(wt(path, "feat/behind"), "pr-widgets-9", "work")]
+    assert h.fake.moved == ["feat/behind"]
+    assert h.fake.branch_state["feat/behind"] == "equal"
+
+
+@pytest.mark.parametrize(("label", "reason"), [("fetch", "fetch-boom"), ("diverged", None), ("add", "add-boom")])
+def test_a_failed_fetch_a_diverged_branch_or_a_failed_worktree_add_fails_only_that_pr(h, label, reason):
+    h.add_repo(prs=[pr_node(1, branch="feat/bad", threads=[("t1", False)]),
+                    pr_node(2, branch="feat/good", threads=[("t2", False)])])
+    if label == "fetch":
+        h.fake.fetch_fail["feat/bad"] = "fetch-boom"
+    elif label == "diverged":
+        h.fake.branch_state["feat/bad"] = "diverged"
+    else:
+        h.fake.add_fail["feat/bad"] = "add-boom"
+    assert h.run() == 1, h.out
+    bad, good = pr_url(WIDGETS, 1), pr_url(WIDGETS, 2)
+    assert len(h.failure_lines(bad)) == 1, h.out
+    if reason:
+        assert reason in h.failure_lines(bad)[0]
+    assert titles(h.adds()) == ["pr-widgets-2"]
+    assert h.sends() == []
+    assert h.snapshot()[good] == ["t2"]
+    assert bad not in h.snapshot()
+    assert bad not in h.inbox()
+
+
+def test_a_fork_pr_is_fetched_from_the_remote_naming_its_head_repo_and_its_worktree_is_built_from_it(h):
+    path = h.add_repo(prs=[pr_node(1, fork="me/widgets", threads=[("t1", False)])])
+    h.fake.extra_remotes[str(path)] = {
+        "upstream": "git@github.com:someone/widgets.git", "fork": "git@github.com:me/widgets.git"}
+    assert h.run() == 0, h.out
+    fetches = h.git_commands("fetch")
+    assert len(fetches) == 1
+    assert "fork" in fetches[0][4:]
+    assert "origin" not in fetches[0][4:]
+    assert "feat/pr-1" in " ".join(fetches[0][4:])
+    adds = h.git_commands("worktree", "add")
+    assert len(adds) == 1
+    assert wt(path, "feat/pr-1") in adds[0]
+    assert any(part.endswith("fork/feat/pr-1") for part in adds[0][4:]), adds[0]
+    assert placed(h.adds()) == [(wt(path, "feat/pr-1"), "pr-widgets-1", "work")]
+    assert h.snapshot()[pr_url(WIDGETS, 1)] == ["t1"]
+
+
+def test_a_fork_pr_is_fast_forwarded_from_the_ref_of_the_remote_naming_its_head_repo(h):
+    path = h.add_repo(prs=[pr_node(1, fork="me/widgets", threads=[("t1", False)])])
+    h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
+    h.fake.branch_state["feat/pr-1"] = "behind"
+    h.fake.branch_remotes["feat/pr-1"] = "fork"
+    assert h.run() == 0, h.out
+    checks = [cmd for cmd, _ in h.fake.git_calls if cmd[3] in ("rev-parse", "merge-base")]
+    assert any("fork/feat/pr-1" in " ".join(cmd) for cmd in checks), checks
+    for cmd, _ in h.fake.git_calls:
+        assert "origin/feat/pr-1" not in " ".join(cmd)
+    assert h.fake.moved == ["feat/pr-1"]
+    assert titles(h.adds()) == ["pr-widgets-1"]
+
+
+def test_a_fork_pr_whose_head_repo_is_gone_fails_only_that_pr(h):
+    gone = pr_node(1, fork="me/widgets", threads=[("t1", False)])
+    gone["headRepository"] = None
+    h.add_repo(prs=[gone, pr_node(2, threads=[("t2", False)])])
+    assert h.run() == 1, h.out
+    bad, good = pr_url(WIDGETS, 1), pr_url(WIDGETS, 2)
+    assert len(h.failure_lines(bad)) == 1, h.out
+    assert "head repo is gone" in h.failure_lines(bad)[0]
+    assert titles(h.adds()) == ["pr-widgets-2"]
+    assert bad not in h.snapshot()
+    assert h.snapshot()[good] == ["t2"]
+
+
+def test_a_fork_pr_never_moves_a_local_branch_of_the_same_name_that_tracks_another_remote(h):
+    path = h.add_repo(prs=[pr_node(1, fork="me/widgets", branch="main", threads=[("t1", False)])])
+    h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
+    h.fake.branch_state["main"] = "behind"
+    h.fake.branch_remotes["main"] = "origin"
+    assert h.run() == 1, h.out
+    bad = pr_url(WIDGETS, 1)
+    assert len(h.failure_lines(bad)) == 1, h.out
+    assert "does not track fork" in h.failure_lines(bad)[0]
+    assert h.fake.moved == []
+    assert h.git_commands("worktree", "add") == []
+    assert h.adds() == []
+    assert bad not in (h.snapshot() or {})
+
+
+def test_a_fork_remote_listed_with_a_partial_clone_filter_still_names_the_head_repo(h):
+    path = h.add_repo(prs=[pr_node(1, fork="me/widgets", threads=[("t1", False)])])
+    h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
+    h.fake.fetch_filter = " [blob:none]"
+    assert h.run() == 0, h.out
+    assert len(h.git_commands("fetch")) == 1
+    assert "fork" in h.git_commands("fetch")[0][4:]
+    assert titles(h.adds()) == ["pr-widgets-1"]
+
+
+def test_a_fork_pr_whose_head_repo_matches_no_remote_fails_only_that_pr(h):
+    path = h.add_repo(prs=[pr_node(1, fork="ghost/widgets", threads=[("t1", False)]),
+                           pr_node(2, threads=[("t2", False)])])
+    h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
+    assert h.run() == 1, h.out
+    bad, good = pr_url(WIDGETS, 1), pr_url(WIDGETS, 2)
+    assert len(h.failure_lines(bad)) == 1, h.out
+    assert "ghost/widgets" in h.failure_lines(bad)[0]
+    assert titles(h.adds()) == ["pr-widgets-2"]
+    assert [cmd for cmd in h.git_commands("fetch") if "feat/pr-1" in " ".join(cmd)] == []
+    assert h.snapshot()[good] == ["t2"]
+    assert bad not in h.snapshot()
+    assert bad not in h.inbox()
+
+
+@pytest.mark.parametrize(("label", "reason", "second_repo"), [
+    ("origin ref missing", None, False), ("update-ref fails", "update-boom", False),
+    ("worktree list fails", "list-boom", True)])
+def test_a_missing_origin_ref_a_failed_update_ref_or_a_failed_worktree_list_fails_only_that_pr(
+        h, label, reason, second_repo):
+    bad_node = pr_node(1, branch="feat/bad", threads=[("t1", False)])
+    if second_repo:
+        path = h.add_repo(prs=[bad_node])
+        h.add_repo("acme/gadgets", account="acct-two",
+                   prs=[pr_node(2, "acme/gadgets", branch="feat/good", threads=[("t2", False)])])
+        h.fake.worktree_list_fail[str(path)] = "list-boom"
+        good, title = pr_url("acme/gadgets", 2), "pr-gadgets-2"
+    else:
+        h.add_repo(prs=[bad_node, pr_node(2, branch="feat/good", threads=[("t2", False)])])
+        h.fake.branch_state["feat/bad"] = "behind"
+        if label == "origin ref missing":
+            h.fake.missing_remote_refs.add("feat/bad")
+        else:
+            h.fake.update_ref_fail["feat/bad"] = "update-boom"
+        good, title = pr_url(WIDGETS, 2), "pr-widgets-2"
+    assert h.run() == 1, h.out
+    bad = pr_url(WIDGETS, 1)
+    assert len(h.failure_lines(bad)) == 1, h.out
+    if reason:
+        assert reason in h.failure_lines(bad)[0]
+    assert titles(h.adds()) == [title]
+    assert h.sends() == []
+    assert h.snapshot()[good] == [f"t{good.rsplit('/', 1)[1]}"]
+    assert bad not in h.snapshot()
+    assert bad not in h.inbox()
+
+
+PATH_CASES = [
+    ("live session at the path", lambda at: [session("s-path", "other", path=at)], "s-path"),
+    ("titled session beats the path",
+     lambda at: [session("s-path", "other", path=at), session("s-title", "pr-widgets-1")], "s-title"),
+    ("trashed session at the path", lambda at: [session("s-path", "other", "trashed", path=at)], None),
+    ("session of another profile at the path",
+     lambda at: [session("s-path", "other", profile="p2", path=at)], None),
+    ("live session at another path", lambda at: [session("s-path", "other", path=at / "elsewhere")], None),
+    ("live session without a path", lambda at: [session("s-path", "other")], None),
+]
+
+
+@pytest.mark.parametrize(("label", "make", "target"), PATH_CASES, ids=[case[0] for case in PATH_CASES])
+def test_a_live_session_at_the_prs_worktree_path_gets_the_feedback_when_none_has_the_title(h, label, make, target):
+    url = pr_url(WIDGETS, 1)
+    path = h.add_repo(prs=[comment_on(1, "check the spacing")])
+    existing = h.worktree_with(path, "feat/pr-1")
+    h.fake.sessions["all"] = make(existing)
+    assert h.run() == 0, h.out
+    assert h.git_commands("fetch") == []
+    assert h.git_commands("worktree", "add") == []
+    if target is None:
+        assert h.sends() == []
+        assert placed(h.adds()) == [(str(existing), "pr-widgets-1", "work")]
+    else:
+        assert h.adds() == []
+        assert len(h.sends()) == 1
+        assert h.sends()[0][:5] == ["aoe", "send", "-p", "work", target]
+        assert url in h.sends()[0][5]
+        assert "check the spacing" in h.sends()[0][5]
+        assert h.snapshot()[url] == ["c-1"]
+
+
+def test_a_send_to_the_session_at_the_worktree_path_does_not_count_toward_the_launch_cap(h):
+    path = h.add_repo(prs=[asks(number) for number in range(1, 7)])
+    existing = h.worktree_with(path, "feat/pr-1")
+    h.fake.sessions["work"] = [session("s-path", "other", path=existing)]
+    assert h.run() == 0, h.out
+    assert [send[4] for send in h.sends()] == ["s-path"]
+    assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(2, 7)]
+    assert h.lines_with("defer") == []
+    assert set(h.snapshot()) == {pr_url(WIDGETS, number) for number in range(1, 7)}
+
+
+def test_at_most_five_sessions_are_created_per_run_and_sends_do_not_count(h):
+    h.add_repo(prs=[asks(number) for number in range(1, 11)])
+    h.fake.sessions["work"] = [session(f"s-{number}", f"pr-widgets-{number}") for number in (8, 9, 10)]
+    url = lambda number: pr_url(WIDGETS, number)
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(1, 6)]
+    assert sorted(send[4] for send in h.sends()) == ["s-10", "s-8", "s-9"]
+    assert h.lines_with("defer") == [f"defer {url(6)}: launch cap", f"defer {url(7)}: launch cap"]
+    assert set(h.snapshot() or {}) == {url(number) for number in (1, 2, 3, 4, 5, 8, 9, 10)}
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(1, 8)]
+    assert h.lines_with("defer") == []
+    assert set(h.snapshot() or {}) == {url(number) for number in range(1, 11)}
+
+
+def test_the_launch_cap_follows_the_setting(h):
+    h.extra["launch_cap"] = 2
+    h.add_repo(prs=[asks(number) for number in range(1, 5)])
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-1", "pr-widgets-2"]
+    assert h.lines_with("defer") == [f"defer {pr_url(WIDGETS, n)}: launch cap" for n in (3, 4)]
+
+
+def two_profiles(h):
+    h.add_repo(WIDGETS, profile="alpha", prs=[asks(1), ready_pr(2, title="Add cache")])
+    h.add_repo("acme/gadgets", account="acct-two", profile="beta",
+               prs=[ready_pr(4, "acme/gadgets", title="Fix gadget"), ready_pr(5, "acme/gadgets", title="Fix knob")])
+
+
+def flat_lower(text):
+    return " ".join(text.split()).lower()
+
+
+def test_overall_mode_sends_one_message_with_a_section_per_profile_to_one_new_inbox_session(h):
+    two_profiles(h)
+    assert h.run() == 0, h.out
+    assert [(launch.title, launch.profile) for launch in h.inbox_adds()] == [("pr-sweep", "default")]
+    assert h.inbox_sends() == []
+    text = h.inbox()
+    assert "pr-sweep inbox" in flat_lower(text)
+    assert "joao" not in text.lower()
+    assert pr_url(WIDGETS, 1) in text
+    alpha = section(text, "alpha", ["alpha", "beta"])
+    beta = section(text, "beta", ["alpha", "beta"])
+    assert pr_url(WIDGETS, 2) + " " in alpha
+    assert pr_url("acme/gadgets", 4) not in alpha
+    assert pr_url("acme/gadgets", 4) + " " in beta
+    assert pr_url("acme/gadgets", 5) + " " in beta
+    assert pr_url(WIDGETS, 2) not in beta
+    assert h.snapshot()["ready:alpha"] == [pr_url(WIDGETS, 2)]
+    assert h.snapshot()["ready:beta"] == sorted(pr_url("acme/gadgets", n) for n in (4, 5))
+    assert [launch for launch in h.inbox_adds() if launch.title != "pr-sweep"] == []
+
+
+def test_overall_mode_uses_the_inbox_profile_setting(h):
+    h.inbox_profile = "ops"
+    h.add_repo(prs=[ready_pr(1)])
+    assert h.run() == 0, h.out
+    assert [(launch.title, launch.profile) for launch in h.inbox_adds()] == [("pr-sweep", "ops")]
+    assert ["aoe", "list", "--json", "--all", "-p", "ops"] in [cmd for cmd, _ in h.fake.calls]
+
+
+def test_overall_mode_sends_to_the_live_inbox_session_of_the_inbox_profile_only(h):
+    two_profiles(h)
+    h.fake.sessions["inbox"] = [
+        inbox_session("s-inbox"),
+        inbox_session("s-alpha", profile="alpha"),
+        inbox_session("s-old", state="trashed"),
+        inbox_session("s-per", title="pr-sweep-alpha"),
+    ]
+    assert h.run() == 0, h.out
+    assert h.inbox_adds() == []
+    assert [cmd[:5] for cmd in h.inbox_sends()] == [["aoe", "send", "-p", "default", "s-inbox"]]
+    assert pr_url("acme/gadgets", 4) in h.inbox_sends()[0][5]
+
+
+def test_overall_mode_sends_the_ready_message_only_when_its_content_changed(h):
+    two_profiles(h)
+    with_inbox(h)
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 1
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 1
+    h.fake.search["acme/gadgets"] = search_answer([ready_pr(4, "acme/gadgets", title="Fix gadget")])
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 2
+    text = h.inbox_sends()[1][5]
+    assert pr_url("acme/gadgets", 5) not in section(text, "beta", ["alpha", "beta"])
+    assert pr_url(WIDGETS, 2) + " " in section(text, "alpha", ["alpha", "beta"])
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 2
+
+
+def test_a_partial_profile_keeps_its_last_section_in_the_combined_ready_message(h):
+    two_profiles(h)
+    with_inbox(h)
+    assert h.run() == 0, h.out
+    h.fake.search[WIDGETS] = {"errors": [{"message": "rate limited"}]}
+    h.fake.search["acme/gadgets"] = search_answer([ready_pr(4, "acme/gadgets", title="Fix gadget")])
+    assert h.run() == 1, h.out
+    assert len(h.inbox_sends()) == 2
+    text = h.inbox_sends()[1][5]
+    alpha = section(text, "alpha", ["alpha", "beta"])
+    beta = section(text, "beta", ["alpha", "beta"])
+    assert pr_url(WIDGETS, 2) in alpha
+    assert "nothing is ready now" not in alpha
+    assert pr_url("acme/gadgets", 4) in beta
+    assert pr_url("acme/gadgets", 5) not in beta
+    assert h.snapshot()["ready:alpha"] == [pr_url(WIDGETS, 2)]
+    assert h.snapshot()["ready:beta"] == [pr_url("acme/gadgets", 4)]
+
+
+def test_per_profile_mode_sends_each_profiles_messages_to_its_own_inbox_session(h):
+    h.inbox_mode = "per_profile"
+    two_profiles(h)
+    assert h.run() == 0, h.out
+    assert sorted((launch.title, launch.profile) for launch in h.inbox_adds()) == [
+        ("pr-sweep-alpha", "alpha"), ("pr-sweep-beta", "beta")]
+    alpha, beta = h.inbox("alpha"), h.inbox("beta")
+    assert pr_url(WIDGETS, 1) in alpha
+    assert pr_url(WIDGETS, 2) + " " in alpha
+    assert pr_url("acme/gadgets", 4) not in alpha
+    assert pr_url("acme/gadgets", 4) + " " in beta
+    assert pr_url(WIDGETS, 2) not in beta
+    assert "pr-sweep inbox" in flat_lower(h.fake.kickoffs["pr-sweep-alpha"])
+    assert h.inbox() == ""
+
+
+def test_per_profile_mode_gives_each_profile_one_message_on_its_live_inbox_created_only_when_due(h):
+    h.inbox_mode = "per_profile"
+    h.add_repo(prs=[asks(1), ready_pr(2, title="Add cache"), asks(3)])
+    h.add_repo("acme/gadgets", account="acct-two", profile="p2",
+               prs=[ready_pr(4, "acme/gadgets", title="Fix gadget")])
+    h.add_repo("acme/quiet", account="acct-three", profile="p3", prs=[])
+    h.fake.sessions["work"] = [
+        session("s-1", "pr-widgets-1"), session("s-3", "pr-widgets-3"),
+        session("s-old", "pr-sweep-work", created="2026-12-13T08:00:00Z"),
+        session("s-new", "pr-sweep-work", created="2026-12-15T08:00:00Z"),
+        session("s-trashed", "pr-sweep-work", "trashed", created="2026-12-16T08:00:00Z"),
+        session("s-wrong-profile", "pr-sweep-work", profile="p2", created="2026-12-16T09:00:00Z"),
+        session("s-wrong-title", "pr-sweep-p2", profile="p2", state="trashed"),
+    ]
+    url = lambda number, repo=WIDGETS: pr_url(repo, number)
+    assert h.run(dry=True) == 0, h.out
+    assert h.all_launches() == []
+    assert h.run() == 0, h.out
+    assert [send[:5] for send in h.inbox_sends()] == [["aoe", "send", "-p", "work", "s-new"]]
+    work = h.inbox_sends("pr-sweep-work")[0][5]
+    for needle in (url(1), url(3), url(2) + " "):
+        assert needle in work
+    assert [(launch.title, launch.profile) for launch in h.inbox_adds()] == [("pr-sweep-p2", "p2")]
+    assert "pr-sweep inbox" in flat_lower(h.fake.kickoffs["pr-sweep-p2"])
+    assert url(4, "acme/gadgets") + " " in h.inbox("p2")
+    assert h.inbox("p3") == ""
+    assert h.commands(lambda cmd: "pr-sweep-p3" in cmd) == []
+    assert h.snapshot()["ready:work"] == [url(2)]
+    assert h.snapshot()["ready:p2"] == [url(4, "acme/gadgets")]
+    deliveries = h.inbox_deliveries()
+    assert h.run() == 0, h.out
+    assert h.inbox_deliveries() == deliveries
+    h.fake.sessions["work"].append(session("s-5", "pr-widgets-5"))
+    h.fake.search[WIDGETS] = search_answer([asks(1), ready_pr(2, title="Add cache"), asks(3), asks(5)])
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends("pr-sweep-work")) == 2
+    second = h.inbox_sends("pr-sweep-work")[1]
+    assert second[4] == "s-new"
+    assert url(5) in second[5]
+    assert url(2) + " " not in second[5]
+    assert len(h.inbox_adds()) == 1
+    h.fake.search[WIDGETS] = search_answer([asks(1), ready_pr(2, rollup="PENDING"), asks(3), asks(5)])
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends("pr-sweep-work")) == 3
+    assert "nothing is ready now" in h.inbox_sends("pr-sweep-work")[2][5]
+    assert len(h.inbox_adds()) == 1
+
+
+def test_lines_that_could_not_be_delivered_stay_queued_for_the_next_run(h):
+    h.add_repo(prs=[asks(1)])
+    h.fake.sessions["work"] = [session("s-1", "pr-widgets-1")]
+    with_inbox(h, "s-inbox")
+    h.fake.send_rc = 1
+    h.fake.fail_ids = {"s-inbox"}
+    assert h.run() == 1, h.out
+    assert [send[4] for send in h.sends()] == ["s-1"]
+    assert h.snapshot()["lines:work"] == [f"{pr_url(WIDGETS, 1)}: unresolved review thread"]
+    h.fake.send_rc = 0
+    h.fake.search[WIDGETS] = search_answer([asks(1), ready_pr(2)])
+    assert h.run() == 0, h.out
+    assert [send[4] for send in h.sends()] == ["s-1"]
+    assert len(h.inbox_sends()) == 2
+    assert "unresolved review thread" in h.inbox_sends()[1][5]
+    assert "lines:work" not in h.snapshot()
+
+
+def test_queued_lines_of_two_profiles_go_out_together_in_overall_mode(h):
+    two_profiles(h)
+    h.write_state({"lines:alpha": ["https://example.invalid/pull/7: kept alpha"],
+                   "lines:beta": ["https://example.invalid/pull/8: kept beta"]})
+    with_inbox(h)
+    assert h.run() == 0, h.out
+    assert len(h.inbox_sends()) == 1
+    assert "kept alpha" in h.inbox_sends()[0][5]
+    assert "kept beta" in h.inbox_sends()[0][5]
+    assert "lines:alpha" not in h.snapshot()
+    assert "lines:beta" not in h.snapshot()
+
+
+def test_ready_list_steps_per_host(h):
+    backend = "acme/backend"
+    h.add_repo(backend, prs=[ready_pr(61, backend)], merge_command="deploy-merge --yes {url}")
+    h.add_repo(prs=[ready_pr(62)])
+    h.add_shop(prs=[ado_ready(501)])
+    h.add_ledger(prs=[ado_pr(601, creator=ME_LEDGER, reviewers=[reviewer("rev@ledger.example", 10)])])
+    h.fake.az_policies[601] = [policy("Require a merge strategy", "rejected", settings={"allowSquash": True})]
+    with_inbox(h, "s-co")
+    assert h.run() == 0, h.out
+    text = h.inbox()
+    lines = lambda url: [line for line in text.splitlines() if url + " " in line]
+    custom, widgets = pr_url(backend, 61), pr_url(WIDGETS, 62)
+    shop, ledger = shop_url(501), ledger_url(601)
+    for url in (custom, widgets, shop, ledger):
+        assert len(lines(url)) == 1, text
+    assert f"deploy-merge --yes {custom}" in lines(custom)[0]
+    assert "gh pr merge" not in lines(custom)[0]
+    assert f"gh pr merge {widgets}" in lines(widgets)[0]
+    assert f"az repos pr update --id 501 --status completed --org {SHOP_ORG_URL}" in lines(shop)[0]
+    assert f"AZURE_CONFIG_DIR={h.az_dir} " in lines(shop)[0]
+    assert "--squash" not in lines(shop)[0]
+    assert f"az repos pr update --id 601 --status completed --org {LEDGER_ORG_URL}" in lines(ledger)[0]
+    assert "--squash true" in lines(ledger)[0]
+    assert "AZURE_CONFIG_DIR" not in lines(ledger)[0]
+
+
+def test_an_ado_pr_gets_no_squash_unless_its_merge_strategy_policy_allows_it(h):
+    numbers = (601, 602, 603, 604)
+    h.add_ledger(prs=[ado_pr(number, creator=ME_LEDGER, reviewers=[reviewer("rev@ledger.example", 10)])
+                      for number in numbers])
+    strategy = lambda **settings: [policy("Require a merge strategy", "approved", settings=settings)]
+    h.fake.az_policies[601] = strategy(allowSquash=False)
+    h.fake.az_policies[602] = strategy(allowRebase=True)
+    h.fake.az_policies[603] = []
+    h.fake.az_policies[604] = strategy(allowSquash=True)
+    with_inbox(h, "s-co")
+    assert h.run() == 0, h.out
+    text = h.inbox()
+    line = lambda number: [row for row in text.splitlines() if ledger_url(number) + " " in row]
+    for number in numbers:
+        assert len(line(number)) == 1, text
+        assert f"az repos pr update --id {number} --status completed" in line(number)[0]
+    for number in (601, 602, 603):
+        assert "--squash" not in line(number)[0]
+    assert "--squash true" in line(604)[0]
+
+
+def test_the_receive_prompt_replaces_url_repo_and_items_and_keeps_other_text_as_typed(h):
+    h.extra["receive_prompt"] = "Fix {url} in {repo} now. Keep {other} and $HOME as typed.\n{items}\nDone."
+    h.add_repo(prs=[pr_node(7, threads=[("t1", False)], comments=[("c1", "rev-a", "rename it", AFTER)])])
+    assert h.run() == 0, h.out
+    text = h.fake.kickoffs["pr-widgets-7"]
+    assert f"Fix {pr_url(WIDGETS, 7)} in {WIDGETS} now. Keep {{other}} and $HOME as typed." in text.splitlines()
+    assert "- t1: unresolved review thread" in text.splitlines()
+    assert any(line.startswith("- c1: ") and "rename it" in line for line in text.splitlines())
+    assert text.rstrip().endswith("Done.")
+    assert "{url}" not in text and "{repo}" not in text and "{items}" not in text
+
+
+def test_the_receive_prompt_goes_to_a_live_session_the_same_way(h):
+    h.extra["receive_prompt"] = "Fix {url} in {repo}.\n{items}"
+    h.add_repo(prs=[pr_node(7, threads=[("t1", False)])])
+    h.fake.sessions["work"] = [session("s-seven", "pr-widgets-7")]
+    assert h.run() == 0, h.out
+    assert len(h.sends()) == 1
+    assert h.sends()[0][5].splitlines()[0] == f"Fix {pr_url(WIDGETS, 7)} in {WIDGETS}."
+    assert "- t1: unresolved review thread" in h.sends()[0][5].splitlines()
+
+
+def test_the_review_prompt_replaces_url_and_repo_once_per_due_pr_and_keeps_other_text_as_typed(h):
+    h.extra["review_prompt"] = "Look at {url} ({repo}), keep {other}."
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1), review_node(2)])
+    assert h.run() == 0, h.out
+    kickoff = h.fake.kickoffs["review-revs"]
+    assert urls_in(kickoff) == [f"Look at {pr_url('acme/revs', n)} (acme/revs), keep {{other}}." for n in (1, 2)]
+
+
+@pytest.mark.parametrize("kind", ["receive", "review"])
+def test_an_ado_repo_with_azure_dirs_gets_the_azure_prefix_line_in_its_prompt(h, kind):
+    if kind == "receive":
+        h.add_shop(prs=[ado_pr(101)])
+        h.fake.az_threads[101] = threads_answer(thread(1, [comment(11, REV_A)]))
+        h.add_repo("acme/plain", account="acct-plain", prs=[asks(5, "acme/plain")])
+        h.add_ledger(prs=[ado_pr(201, creator=ME_LEDGER)])
+        h.fake.az_threads[201] = threads_answer(thread(2, [comment(21, person("rev@ledger.example"))]))
+        title = "pr-storefront-101"
+    else:
+        h.add_shop(review_only=True, review_prs=[ado_review(1)])
+        h.add_ledger(review_only=True, review_prs=[ado_review(2, creator="dev-x@ledger.example")])
+        h.add_repo("acme/plain", account="acct-plain", review_only=True, review_prs=[review_node(3, "acme/plain")])
+        title = "review-storefront"
+    assert h.run() == 0, h.out
+    text = h.fake.kickoffs[title]
+    assert "Prefix every az command with" in text
+    assert text.count(f"AZURE_CONFIG_DIR={h.az_dir}") == 1
+    assert text.count(f"AZURE_EXTENSION_DIR={h.az_extensions}") == 1
+    others = {name: body for name, body in h.fake.kickoffs.items() if name != title and not h.is_inbox(name)}
+    assert others
+    for body in others.values():
+        assert "AZURE_" not in body
+
+
+@pytest.mark.parametrize("kind", ["receive", "review"])
+def test_the_default_prompts_name_no_skill_and_no_person(h, kind):
+    from pr_sweep import config
+
+    for text in (config.DEFAULT_RECEIVE_PROMPT, config.DEFAULT_REVIEW_PROMPT):
+        assert "memento" not in text.lower()
+        assert not re.search(r"(^|\s)/\w", text)
+        assert "joao" not in text.lower()
+    del h.extra["receive_prompt"], h.extra["review_prompt"]
+    if kind == "receive":
+        h.add_repo(prs=[asks(1)])
+        title, url = "pr-widgets-1", pr_url(WIDGETS, 1)
+    else:
+        h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
+        title, url = "review-revs", pr_url("acme/revs", 1)
+    assert h.run() == 0, h.out
+    text = h.fake.kickoffs[title]
+    assert url in text
+    assert "memento" not in text.lower()
+    assert "joao" not in text.lower()
+    assert not re.search(r"\{(url|repo|items)\}", text)
+
+
+def github_host():
+    return SimpleNamespace(
+        label="github", name="acme/revs", repo="revs", head=head_of, azure=False,
+        add=lambda h, numbers, **kw: h.add_repo(
+            "acme/revs", review_prs=[review_node(n) for n in numbers], review_only=True, **kw),
+        url=lambda n: pr_url("acme/revs", n))
+
+
+def shop_host():
+    return SimpleNamespace(
+        label="azure devops with azure dirs", name=SHOP_NAME, repo=SHOP_REPO, head=ado_sha, azure=True,
+        add=lambda h, numbers, **kw: h.add_shop(
+            review_prs=[ado_review(n) for n in numbers], review_only=True, **kw),
+        url=shop_url)
+
+
+def ledger_host():
+    return SimpleNamespace(
+        label="azure devops", name=LEDGER_NAME, repo=LEDGER_REPO, head=ado_sha, azure=False,
+        add=lambda h, numbers, **kw: h.add_ledger(
+            review_prs=[ado_review(n, creator="dev-x@ledger.example") for n in numbers], review_only=True, **kw),
+        url=ledger_url)
+
+
+REVIEW_HOSTS = [github_host, shop_host, ledger_host]
+HOST_IDS = ["github", "azure-devops-azure-dirs", "azure-devops"]
+
+
+@pytest.fixture(params=REVIEW_HOSTS, ids=HOST_IDS)
+def host(request):
+    return request.param()
+
+
+@pytest.fixture(params=REVIEW_HOSTS[:2], ids=HOST_IDS[:2])
+def two_hosts(request):
+    return request.param()
+
+
+def test_a_repo_with_due_prs_gets_one_session_at_its_checkout_listing_each_in_order(h, host):
+    path = host.add(h, [1, 2, 3, 4], profile="rev")
+    url, title = host.url, f"review-{host.repo}"
+    h.write_state({
+        f"review:{url(2)}": [OLD_HEAD],
+        f"review-wait:{url(3)}": [host.head(3)],
+        f"review:{url(4)}": [host.head(4)],
+    })
+    assert h.run() == 0, h.out
+    assert placed(h.adds()) == [(str(path), title, "rev")]
+    assert h.adds()[0].kickoff == h.kickoffs / f"{title}.md"
+    assert h.sends() == []
+    assert h.git_commands("worktree", "add") == []
+    kickoff = h.fake.kickoffs[title]
+    assert urls_in(kickoff) == [f"Review {url(number)} in {host.name}." for number in (1, 2, 3)]
+    if host.azure:
+        assert "Prefix every az command with" in kickoff
+        assert kickoff.count(f"AZURE_CONFIG_DIR={h.az_dir}") == 1
+    else:
+        assert "AZURE_" not in kickoff
+    state = h.snapshot()
+    for number in (1, 2, 3, 4):
+        assert state[f"review:{url(number)}"] == [host.head(number)]
+    assert [key for key in state if key.startswith("review-wait:")] == []
+    sent = h.inbox()
+    for number in (1, 2, 3):
+        assert f"- {url(number)}: opened a review session" in sent.splitlines()
+    assert url(4) not in sent
+    at_inbox = h.fake.state_at_launch[-1]
+    assert at_inbox["lines:rev"] == [f"{url(number)}: opened a review session" for number in (1, 2, 3)]
+    assert at_inbox[f"review:{url(1)}"] == [host.head(1)]
+    assert f"review-wait:{url(3)}" not in at_inbox
+
+
+LIVE_CASES = [
+    ("launch title", lambda path, link: session("s-rev", "review-revs", path=path), True),
+    ("renamed by the review session", lambda path, link: session("s-rev", "review 1 2", path=path), True),
+    ("symlinked checkout path", lambda path, link: session("s-rev", "review-revs", path=link), True),
+    ("session at the PR worktree", lambda path, link: session(
+        "s-rev", "review 1", path=f"{path}-worktrees/feat-pr-1"), False),
+    ("another title at the checkout", lambda path, link: session("s-work", "fix-thing", path=path), False),
+    ("title only starts with review", lambda path, link: session("s-work", "reviewing things", path=path), False),
+    ("another profile", lambda path, link: session("s-rev", "review-revs", profile="other", path=path), False),
+]
+
+
+@pytest.mark.parametrize(("label", "make", "live"), LIVE_CASES, ids=[case[0] for case in LIVE_CASES])
+def test_only_a_review_session_at_the_repo_checkout_counts_as_live(h, label, make, live):
+    github = github_host()
+    path = github.add(h, [1])
+    link = h.tmp / "checkout-link"
+    link.symlink_to(path)
+    h.fake.sessions["work"] = [make(path, link)]
+    assert h.run() == 0, h.out
+    assert h.sends() == []
+    if live:
+        assert h.adds() == []
+        assert h.route_lines(github.url(1)) == [f"{github.url(1)} review: waits for the live review session"]
+    else:
+        assert [(launch.path, launch.title) for launch in h.adds()] == [(str(path), "review-revs")]
+
+
+@pytest.mark.parametrize(("label", "title", "sent"), [
+    ("launch title", "review-widgets", False),
+    ("renamed by the review session", "review 4", False),
+    ("another title at the checkout", "fix-thing", True),
+])
+def test_the_receive_pass_never_sends_into_a_review_session_at_a_checkout_on_my_pr_branch(h, label, title, sent):
+    path = h.add_repo(prs=[asks(1)], review_prs=[])
+    h.fake.worktrees[str(path)] = f"worktree {path}\nHEAD {'0' * 40}\nbranch refs/heads/feat/pr-1\n\n"
+    h.fake.sessions["work"] = [session("s-checkout", title, path=path)]
+    assert h.run() == 0, h.out
+    if sent:
+        assert [send[4] for send in h.sends()] == ["s-checkout"]
+        assert h.adds() == []
+    else:
+        assert h.sends() == []
+        assert titles(h.adds()) == ["pr-widgets-1"]
+
+
+def test_a_failed_save_after_a_batch_launch_prints_one_line_and_the_next_repo_still_runs(h):
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
+    h.add_repo("acme/more", review_only=True, review_prs=[review_node(1, "acme/more")])
+    with mock.patch("os.replace", side_effect=OSError("disk full")):
+        assert h.run() == 1, h.out
+    assert titles(h.adds()) == ["review-revs", "review-more"]
+    for name in ("acme/revs", "acme/more"):
+        assert len([line for line in h.lines_with("cannot save") if line.startswith(f"{name} ")]) == 1, h.out
+
+
+def test_a_live_review_session_holds_the_batch_and_each_new_head_is_noted_once(h):
+    github = github_host()
+    path = github.add(h, [1, 2, 3])
+    url = github.url
+    h.fake.sessions["work"] = [session("s-rev", "review-revs", path=path)]
+    h.write_state({f"review:{url(2)}": [OLD_HEAD], f"review:{url(3)}": [head_of(3)]})
+    waits = lambda number: f"- {url(number)}: waits for the live review session of {github.name}"
+    changed = lambda number: f"- {url(number)}: changed since its review session opened"
+    inbox = lambda line: h.inbox().splitlines().count(line)
+    before = h.state_text()
+    assert h.run(dry=True) == 0, h.out
+    assert h.route_lines(url(1)) == [f"{url(1)} review: waits for the live review session"]
+    assert h.route_lines(url(2)) == [f"{url(2)} review: changed since its review session opened"]
+    assert h.route_lines(url(3)) == []
+    assert h.state_text() == before
+    assert h.all_launches() == []
+    for _ in range(2):
+        assert h.run() == 0, h.out
+        assert h.route_lines(url(1)) == [f"{url(1)} review: waits for the live review session"]
+        assert h.sends() == []
+        assert h.adds() == []
+        assert h.snapshot()[f"review-wait:{url(1)}"] == [head_of(1)]
+        assert f"review:{url(1)}" not in h.snapshot()
+        assert h.snapshot()[f"review:{url(2)}"] == [OLD_HEAD, head_of(2)]
+        assert (inbox(waits(1)), inbox(changed(2))) == (1, 1)
+        assert url(3) not in h.inbox()
+    nodes = h.fake.review_search["acme/revs"]["data"]["search"]["nodes"]
+    nodes[0]["headRefOid"], nodes[1]["headRefOid"] = "cd" * 20, "ef" * 20
+    assert h.run() == 0, h.out
+    assert h.sends() == []
+    assert h.adds() == []
+    assert (inbox(waits(1)), inbox(changed(2))) == (2, 2)
+    assert h.snapshot()[f"review-wait:{url(1)}"] == ["cd" * 20]
+    assert h.snapshot()[f"review:{url(2)}"] == [OLD_HEAD, "ef" * 20]
+    h.fake.sessions["work"] = []
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["review-revs"]
+    assert urls_in(h.fake.kickoffs["review-revs"]) == [f"Review {url(number)} in {github.name}." for number in (1, 2)]
+    state = h.snapshot()
+    assert state[f"review:{url(1)}"] == ["cd" * 20]
+    assert state[f"review:{url(2)}"] == ["ef" * 20]
+    assert [key for key in state if key.startswith("review-wait:")] == []
+    for number in (1, 2):
+        assert f"- {url(number)}: opened a review session" in h.inbox().splitlines()
+
+
+def test_an_ado_repo_is_held_by_a_live_review_session_the_same_way(h):
+    shop = shop_host()
+    path = shop.add(h, [1])
+    h.fake.sessions["work"] = [session("s-rev", f"review-{SHOP_REPO}", path=path)]
+    assert h.run() == 0, h.out
+    assert h.adds() == []
+    assert h.route_lines(shop_url(1)) == [f"{shop_url(1)} review: waits for the live review session"]
+    assert h.snapshot()[f"review-wait:{shop_url(1)}"] == [ado_sha(1)]
+
+
+GITHUB_HEAD_CASES = [
+    ("offered head", lambda: dict(saved=[head_of(1)], reviews=()), False),
+    ("my latest review is on the head", lambda: dict(saved=[OLD_HEAD], reviews=[(ACCOUNT, "COMMENTED", head_of(1))]), False),
+    ("my latest review is on the head, the saved head is missing",
+     lambda: dict(saved=None, reviews=[(ACCOUNT, "COMMENTED", head_of(1))]), False),
+    ("my earlier review is on the head, my latest is not",
+     lambda: dict(saved=None, reviews=[(ACCOUNT, "COMMENTED", head_of(1)), (ACCOUNT, "COMMENTED", OLD_HEAD)]), True),
+    ("my latest review is old, offered head current", lambda: dict(saved=[head_of(1)], reviews=[(ACCOUNT, "COMMENTED", OLD_HEAD)]), False),
+    ("moved past both", lambda: dict(saved=[OLD_HEAD], reviews=[(ACCOUNT, "COMMENTED", OLD_HEAD)]), True),
+    ("someone else reviewed the head", lambda: dict(saved=None, reviews=[("rev-a", "COMMENTED", head_of(1))]), True),
+    ("no review and no saved head", lambda: dict(saved=None, reviews=()), True),
+]
+
+
+@pytest.mark.parametrize(("label", "make", "offered"), GITHUB_HEAD_CASES, ids=[case[0] for case in GITHUB_HEAD_CASES])
+def test_a_github_pr_is_batched_again_only_when_its_head_moved_past_the_offered_and_my_reviewed_head(h, label, make, offered):
+    case = make()
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, reviews=case["reviews"])])
+    url = pr_url("acme/revs", 1)
+    if case["saved"]:
+        h.write_state({f"review:{url}": case["saved"]})
+    assert h.run() == 0, h.out
+    if offered:
+        assert titles(h.adds()) == ["review-revs"]
+        assert h.snapshot()[f"review:{url}"] == [head_of(1)]
+        assert f"- {url}: opened a review session" in h.inbox().splitlines()
+    else:
+        assert h.commands(lambda cmd: "repo:acme/revs is:pr is:open -author:" in " ".join(cmd))
+        assert h.all_launches() == []
+        assert h.inbox() == ""
+
+
+@pytest.mark.parametrize(("saved", "offered"), [([ado_sha(1)], False), ([OLD_HEAD], True), (None, True)],
+                         ids=["offered head", "moved past the offered head", "never offered"])
+def test_an_azure_devops_pr_is_batched_again_only_when_its_head_differs_from_the_last_head_seen(h, saved, offered):
+    h.add_shop(review_only=True, review_prs=[ado_review(1, reviewers=[reviewer(ME_SHOP, 0)])])
+    if saved:
+        h.write_state({f"review:{shop_url(1)}": saved})
+    assert h.run() == 0, h.out
+    if offered:
+        assert titles(h.adds()) == [f"review-{SHOP_REPO}"]
+        assert h.snapshot()[f"review:{shop_url(1)}"] == [ado_sha(1)]
+    else:
+        assert h.commands(lambda cmd: cmd[:1] == ["az"] and "list" in cmd)
+        assert h.all_launches() == []
+        assert h.inbox() == ""
+
+
+@pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
+def test_a_repo_with_no_due_pr_never_lists_aoe_sessions_and_launches_nothing(h, dry):
+    h.add_repo("acme/revs", review_only=True, review_prs=[
+        review_node(1, draft=True), review_node(2),
+        review_node(3, reviews=[(ACCOUNT, "COMMENTED", head_of(3))])])
+    h.add_repo("acme/drafts", review_only=True, review_prs=[review_node(1, "acme/drafts", draft=True)])
+    h.write_state({f"review:{pr_url('acme/revs', 2)}": [head_of(2)]})
+    assert h.run(dry=dry) == 0, h.out
+    assert h.commands(lambda cmd: cmd[:2] == ["aoe", "list"]) == []
+    assert h.all_launches() == []
+    assert h.route_lines(pr_url("acme/revs", 1)) == [f"{pr_url('acme/revs', 1)} skip: draft"]
+    assert h.lines_with("would") == []
+
+
+@pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
+def test_a_failing_aoe_list_prints_one_line_for_the_repo_and_launches_and_saves_nothing(h, dry):
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1), review_node(2)])
+    h.fake.list_result = (1, "", "aoe-boom")
+    assert h.run(dry=dry) == 1, h.out
+    assert h.lines_with("aoe-boom") == ["acme/revs aoe-boom"]
+    assert h.all_launches() == []
+    assert not h.state.exists()
+
+
+def test_a_repo_batch_is_one_launch_after_the_receive_launches_and_a_capped_repo_waits(h):
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(number) for number in (1, 2)])
+    h.add_repo("acme/more", review_only=True, review_prs=[review_node(number, "acme/more") for number in (1, 2)])
+    h.add_repo(WIDGETS, prs=[asks(number) for number in range(1, 5)])
+    url = lambda number, repo="acme/revs": pr_url(repo, number)
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(1, 5)] + ["review-revs"]
+    assert h.lines_with("defer") == ["defer acme/more: launch cap"]
+    assert sorted(key for key in h.snapshot() if key.startswith("review:")) == sorted(
+        f"review:{url(number)}" for number in (1, 2))
+    assert "acme/more" not in json.dumps(h.snapshot())
+    sent = h.inbox()
+    for number in (1, 2):
+        assert f"- {url(number)}: opened a review session" in sent.splitlines()
+        assert url(number, "acme/more") not in sent
+    assert h.run() == 0, h.out
+    assert titles(h.adds())[5:] == ["review-more"]
+    assert h.lines_with("defer") == []
+    assert sorted(key for key in h.snapshot() if key.startswith("review:")) == sorted(
+        f"review:{url(number, repo)}" for repo in ("acme/revs", "acme/more") for number in (1, 2))
+
+
+@pytest.mark.parametrize("outcome", ["retried", "session left behind"])
+def test_a_failed_launch_saves_nothing_for_the_batch_and_is_retried_or_waits_on_a_left_session(h, two_hosts, outcome):
+    path = two_hosts.add(h, [1, 2])
+    h.fake.add_rc = 1
+    assert h.run() == 1, h.out
+    errors = h.lines_with("boom-reason")
+    assert len(errors) == 1, h.out
+    assert errors[0].startswith(f"{two_hosts.name} ")
+    assert len(h.adds()) == 1
+    assert (h.snapshot() or {}) == {}
+    for number in (1, 2):
+        assert two_hosts.url(number) not in h.inbox()
+    h.fake.add_rc = 0
+    if outcome == "retried":
+        assert h.run() == 0, h.out
+        assert titles(h.adds()) == [f"review-{two_hosts.repo}"] * 2
+        for number in (1, 2):
+            assert h.snapshot()[f"review:{two_hosts.url(number)}"] == [two_hosts.head(number)]
+            assert f"- {two_hosts.url(number)}: opened a review session" in h.inbox().splitlines()
+    else:
+        h.fake.sessions["work"] = [session("s-rev", f"review-{two_hosts.repo}", path=path)]
+        assert h.run() == 0, h.out
+        assert len(h.adds()) == 1
+        for number in (1, 2):
+            assert h.snapshot()[f"review-wait:{two_hosts.url(number)}"] == [two_hosts.head(number)]
+            assert f"- {two_hosts.url(number)}: waits for the live review session of {two_hosts.name}" in h.inbox().splitlines()
+
+
+@pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
+def test_a_fork_pr_with_no_remote_in_the_checkout_goes_in_the_batch(h, dry):
+    path = h.add_repo("acme/revs", review_only=True,
+                      review_prs=[review_node(1, fork="stranger/revs"), review_node(2)])
+    urls = [pr_url("acme/revs", number) for number in (1, 2)]
+    assert h.run(dry=dry) == 0, h.out
+    assert h.lines_with(" skip:") == []
+    if dry:
+        assert len(h.lines_with("would")) == 1, h.out
+        assert h.all_launches() == []
+    else:
+        assert [(launch.path, launch.title) for launch in h.adds()] == [(str(path), "review-revs")]
+        assert urls_in(h.fake.kickoffs["review-revs"]) == [f"Review {url} in acme/revs." for url in urls]
+        assert h.git_commands("worktree", "add") == []
+
+
+def test_review_state_of_closed_prs_is_pruned_only_after_a_complete_review_listing_and_not_on_a_dry_run(h):
+    revs = lambda number: pr_url("acme/revs", number)
+    h.add_repo("acme/revs", review_prs=[review_node(1), review_node(3, draft=True)])
+    unreadable = review_node(2, "acme/bad")
+    del unreadable["url"]
+    h.add_repo("acme/bad", review_only=True, review_prs=[review_node(1, "acme/bad", draft=True), unreadable])
+    h.add_repo("acme/whole", review_only=True, review_prs="<html>502 bad gateway</html>")
+    h.add_repo("acme/sweep-only")
+    kept = {
+        f"review:{revs(1)}": [head_of(1)],
+        f"review:{revs(3)}": [OLD_HEAD],
+        f"review-wait:{revs(3)}": [OLD_HEAD],
+        f"review:{pr_url('acme/bad', 7)}": [OLD_HEAD],
+        f"review-wait:{pr_url('acme/bad', 7)}": [OLD_HEAD],
+        f"review:{pr_url('acme/whole', 7)}": [OLD_HEAD],
+        f"review-wait:{pr_url('acme/whole', 7)}": [OLD_HEAD],
+        f"review:{pr_url('acme/sweep-only', 4)}": [OLD_HEAD],
+        f"review:{pr_url('acme/elsewhere', 3)}": [OLD_HEAD],
+        f"review-wait:{pr_url('acme/elsewhere', 3)}": [OLD_HEAD],
+    }
+    h.write_state({**kept, f"review:{revs(9)}": [OLD_HEAD], f"review-wait:{revs(9)}": [OLD_HEAD]})
+    before = h.state_text()
+    assert h.run(dry=True) == 1, h.out
+    assert h.state_text() == before
+    assert h.run() == 1, h.out
+    assert h.snapshot() == kept
+
+
+@pytest.mark.parametrize("host_name", ["github", "azure devops"])
+def test_a_dry_run_review_says_what_it_would_open_and_changes_nothing(h, host_name):
+    host = github_host() if host_name == "github" else shop_host()
+    host.add(h, [1, 2])
+    h.write_state({"unrelated": ["x"]})
+    before = h.state_text()
+    assert h.run(dry=True) == 0, h.out
+    would = h.lines_with("would")
+    assert len(would) == 1, h.out
+    assert f"review-{host.repo}" in would[0]
+    assert h.all_launches() == []
+    assert h.git_commands("worktree", "add") == []
+    assert h.state_text() == before
+
+
+def test_azure_devops_review_state_is_pruned_and_only_matches_its_url(h):
+    url = shop_url
+    h.add_shop(review_only=True, review_prs=[ado_review(1), ado_review(2)])
+    kept = {
+        f"review:{url(1)}": [ado_sha(1)],
+        f"review:{pr_url('acme/elsewhere', 9)}": [OLD_HEAD],
+        f"review-wait:{pr_url('acme/elsewhere', 9)}": [OLD_HEAD],
+    }
+    h.write_state({**kept, f"review:{url(9)}": [OLD_HEAD], f"review-wait:{url(9)}": [OLD_HEAD]})
+    before = h.state_text()
+    assert h.run(dry=True) == 0, h.out
+    assert h.state_text() == before
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == [f"review-{SHOP_REPO}"]
+    assert urls_in(h.fake.kickoffs[f"review-{SHOP_REPO}"]) == [f"Review {url(2)} in {SHOP_NAME}."]
+    assert set(h.snapshot()) == {*kept, f"review:{url(2)}"}
+
+
+def test_the_tests_and_sources_name_no_real_org_repo_or_person():
+    found = []
+    for tree in ("tests", "src"):
+        for path in sorted((ROOT / tree).rglob("*")):
+            if not path.is_file() or path.suffix not in {".py", ".toml", ".md", ".json"}:
+                continue
+            text = path.read_text()
+            found += [f"{path.relative_to(ROOT)}: {word}" for word in BANNED if word.lower() in text.lower()]
+            found += [f"{path.relative_to(ROOT)}: name" for _ in re.findall("Jo" + "ao(?!Ant)", text)]
+    assert found == []
