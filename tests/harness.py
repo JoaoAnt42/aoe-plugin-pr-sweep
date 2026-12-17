@@ -143,8 +143,27 @@ def pr_node(
     }
 
 
-def review_node(number, repo="acme/revs", *, draft=False, author="rev-a", reviews=(), fork=None):
+def review_thread(resolved, first, last):
     return {
+        "isResolved": resolved,
+        "first": {"nodes": [{"author": author_of(first)}]},
+        "last": {"nodes": [{"author": author_of(last)}]},
+    }
+
+
+def review_node(
+    number,
+    repo="acme/revs",
+    *,
+    draft=False,
+    author="rev-a",
+    reviews=(),
+    fork=None,
+    review_threads=(),
+    more_threads=False,
+):
+    return {
+        "id": f"PR_{repo}#{number}",
         "url": pr_url(repo, number),
         "number": number,
         "isDraft": draft,
@@ -153,6 +172,10 @@ def review_node(number, repo="acme/revs", *, draft=False, author="rev-a", review
         "isCrossRepository": fork is not None,
         "headRepository": {"nameWithOwner": fork or repo},
         "author": author_of(author),
+        "reviewThreads": {
+            "pageInfo": {"hasNextPage": more_threads},
+            "nodes": [review_thread(*found) for found in review_threads],
+        },
         "reviews": {
             "pageInfo": {"hasPreviousPage": False},
             "nodes": [
@@ -370,6 +393,8 @@ class Fake:
         if cmd[:4] == [GH, "auth", "token", "-u"] and len(cmd) == 5:
             token = self.tokens.get(cmd[4])
             return done(0, token + "\n") if token else done(1, "", "no token for " + cmd[4])
+        if cmd[:3] == [GH, "api", "graphql"] and "node(id:" in " ".join(cmd):
+            return self.review_threads(cmd)
         if cmd[:3] == [GH, "api", "graphql"]:
             joined = " ".join(cmd)
             if "nodes(ids" in joined:
@@ -402,6 +427,19 @@ class Fake:
             return self.git(cmd, env)
         self.unexpected.append(cmd)
         return done(127, "", "unexpected command")
+
+    def review_threads(self, cmd):
+        pr_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
+        nodes = [
+            node
+            for answer in self.review_search.values()
+            if isinstance(answer, dict)
+            for node in answer["data"]["search"]["nodes"]
+            if node.get("id") == pr_id
+        ]
+        [node] = nodes
+        found = {"reviewThreads": node["reviewThreads"]} if "reviewThreads" in node else {}
+        return done(0, json.dumps({"data": {"node": found}}))
 
     def thread_lookup(self, joined, env):
         known, bodies = {}, {}

@@ -45,3 +45,4 @@ class Review(NamedTuple):
     url: str
     sha: str
     skip: str | None
+    held: bool = False

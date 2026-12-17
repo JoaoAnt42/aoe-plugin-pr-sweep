@@ -101,8 +101,17 @@ def pr_node(
     }
 
 
-def review_node(number, *, draft=False, author="rev-a", bot=False, reviews=()):
+def review_thread(resolved, first, last):
     return {
+        "isResolved": resolved,
+        "first": {"nodes": [{"author": author_of(first)}]},
+        "last": {"nodes": [{"author": author_of(last)}]},
+    }
+
+
+def review_node(number, *, draft=False, author="rev-a", bot=False, reviews=(), review_threads=(), more_threads=False):
+    return {
+        "id": f"PR_{number}",
         "url": pr_url(WIDGETS, number),
         "number": number,
         "isDraft": draft,
@@ -111,6 +120,10 @@ def review_node(number, *, draft=False, author="rev-a", bot=False, reviews=()):
         "isCrossRepository": False,
         "headRepository": {"nameWithOwner": WIDGETS},
         "author": author_of(author, bot),
+        "reviewThreads": {
+            "pageInfo": {"hasNextPage": more_threads},
+            "nodes": [review_thread(*found) for found in review_threads],
+        },
         "reviews": {
             "pageInfo": {"hasPreviousPage": False},
             "nodes": [
@@ -138,6 +151,11 @@ class FakeGh:
             if token:
                 return subprocess.CompletedProcess(cmd, 0, token + "\n", "")
             return subprocess.CompletedProcess(cmd, 1, "", "no token")
+        if cmd[1:3] == ["api", "graphql"] and "node(id:" in " ".join(cmd):
+            pr_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
+            [node] = [node for node in self.answer["data"]["search"]["nodes"] if node["id"] == pr_id]
+            found = {"reviewThreads": node["reviewThreads"]} if "reviewThreads" in node else {}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {"node": found}}), "")
         if cmd[1:3] == ["api", "graphql"] and "nodes(ids" in " ".join(cmd):
             answer = self.thread_answer(" ".join(cmd))
             return subprocess.CompletedProcess(cmd, 1 if "errors" in answer else 0, json.dumps(answer), "")
@@ -399,5 +417,67 @@ def test_list_others_returns_reviews_with_the_reason_to_skip(gh, repo):
     for number in offered:
         assert by_url[pr_url(WIDGETS, number)].skip is None
         assert by_url[pr_url(WIDGETS, number)].sha == head_of(number)
-    [(cmd, _)] = gh.graphql()
+    [(cmd, _), *thread_calls] = gh.graphql()
     assert f"q=repo:{WIDGETS} is:pr is:open -author:{ACCOUNT}" in cmd
+    assert [call[-1] for call, _ in thread_calls] == [f"id=PR_{n}" for n in [*reviewed_on_head, *offered]]
+
+
+MINE_WAITING = (False, ACCOUNT, ACCOUNT)
+ANSWERED = (False, ACCOUNT, "rev-a")
+REVIEWED_ON_HEAD = [(ACCOUNT, "COMMENTED", head_of(1))]
+THREAD_CASES = {
+    "my unresolved thread with my comment last": (dict(review_threads=[MINE_WAITING]), "waiting on the author"),
+    "my login in another case": (
+        dict(review_threads=[(False, ACCOUNT.upper(), ACCOUNT.title())]),
+        "waiting on the author",
+    ),
+    "my review on this head": (
+        dict(reviews=REVIEWED_ON_HEAD, review_threads=[MINE_WAITING]),
+        "waiting on the author",
+    ),
+    "one answered thread and one waiting": (dict(review_threads=[ANSWERED, MINE_WAITING]), "waiting on the author"),
+    "approved by me": (
+        dict(reviews=[(ACCOUNT, "APPROVED", head_of(1))], review_threads=[MINE_WAITING]),
+        "approved by me",
+    ),
+    "draft": (dict(draft=True, review_threads=[MINE_WAITING]), "draft"),
+    "another reviewer's changes requested": (
+        dict(reviews=[("rev-a", "CHANGES_REQUESTED", head_of(1))], review_threads=[MINE_WAITING]),
+        "waiting on the author",
+    ),
+    "thread someone else started": (dict(review_threads=[(False, "rev-a", ACCOUNT)]), None),
+    "thread the author replied to": (dict(review_threads=[ANSWERED]), None),
+    "thread resolved": (dict(review_threads=[(True, ACCOUNT, ACCOUNT)]), None),
+    "deleted author last": (dict(review_threads=[(False, ACCOUNT, None)]), None),
+    "deleted author first": (dict(review_threads=[(False, None, ACCOUNT)]), None),
+    "no threads": (dict(), None),
+    "more than 100 threads": (dict(review_threads=[MINE_WAITING], more_threads=True), None),
+    "answered thread on a head I reviewed": (
+        dict(reviews=REVIEWED_ON_HEAD, review_threads=[ANSWERED]),
+        "reviewed by me on this head",
+    ),
+}
+HELD_CASES = {
+    "my unresolved thread with my comment last",
+    "my login in another case",
+    "my review on this head",
+    "one answered thread and one waiting",
+}
+
+
+@pytest.mark.parametrize(
+    ("case", "kwargs", "expected"),
+    [(case, kwargs, expected) for case, (kwargs, expected) in THREAD_CASES.items()],
+    ids=THREAD_CASES,
+)
+def test_a_review_waits_on_the_author_only_while_a_thread_i_started_has_my_comment_last(
+    gh, repo, case, kwargs, expected
+):
+    gh.answer = search_answer([review_node(1, **kwargs)])
+
+    reviews, failures = github.list_others(repo, Config(), TOKEN)
+
+    assert failures == []
+    assert [(review.url, review.skip, review.held) for review in reviews] == [
+        (pr_url(WIDGETS, 1), expected, case in HELD_CASES)
+    ]

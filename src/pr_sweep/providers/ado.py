@@ -54,7 +54,7 @@ def az_user(repo: Repo) -> str:
     return user
 
 
-def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[Thread], list[Item]]:
+def ado_open_threads(repo: Repo, number: int) -> list[Any]:
     answer = az_json(
         repo,
         "devops",
@@ -70,11 +70,17 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[T
         f"repositoryId={short_name(repo)}",
         f"pullRequestId={number}",
     )
+    return [
+        thread
+        for thread in typed(answer, list, "value")
+        if not thread.get("isDeleted") and thread.get("status") in ("active", "pending")
+    ]
+
+
+def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[Thread], list[Item]]:
     build_service = f"build service ({org_name(repo).lower()})"
     threads, items = [], []
-    for thread in typed(answer, list, "value"):
-        if thread.get("isDeleted") or thread.get("status") not in ("active", "pending"):
-            continue
+    for thread in ado_open_threads(repo, number):
         thread_id = str(typed(thread, int, "id"))
         comments = typed(thread, list, "comments")
         if not comments or comments[0].get("commentType") == "system":
@@ -196,8 +202,22 @@ def list_mine(repo: Repo, cfg: Config, user: str) -> tuple[list[Pr], list[str], 
     )
 
 
-def read_ado_review(cfg: Config, user: str, node: Any, url: str) -> Review:
-    typed(node, int, "pullRequestId")
+def waits_on_author(repo: Repo, user: str, number: int) -> bool:
+    for thread in ado_open_threads(repo, number):
+        every = typed(thread, list, "comments")
+        if not every or every[0].get("commentType") == "system":
+            continue
+        comments = [item for item in every if item.get("commentType") != "system"]
+        if all(
+            ((item.get("author") or {}).get("uniqueName") or "").lower() == user.lower()
+            for item in (comments[0], comments[-1])
+        ):
+            return True
+    return False
+
+
+def read_ado_review(repo: Repo, cfg: Config, user: str, node: Any, url: str) -> Review:
+    number = typed(node, int, "pullRequestId")
     draft = typed(node, bool, "isDraft")
     creator = typed(node, str, "createdBy", "uniqueName")
     sha = typed(node, str, "lastMergeSourceCommit", "commitId")
@@ -217,6 +237,8 @@ def read_ado_review(cfg: Config, user: str, node: Any, url: str) -> Review:
         why = "waiting on the author"
     elif node.get("forkSource") is not None:
         why = "fork with no remote"
+    elif waits_on_author(repo, user, number):
+        return Review(url, sha, "waiting on the author", held=True)
     else:
         why = None
     return Review(url, sha, why)
@@ -227,6 +249,6 @@ def list_others(repo: Repo, cfg: Config, user: str) -> tuple[list[Review], list[
     reviews, failures, _ = collect(
         listed,
         lambda node: pr_url(repo, node),
-        lambda node, url: read_ado_review(cfg, user, node, url or ""),
+        lambda node, url: read_ado_review(repo, cfg, user, node, url or ""),
     )
     return reviews, failures

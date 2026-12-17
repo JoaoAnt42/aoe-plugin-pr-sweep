@@ -56,9 +56,26 @@ query($q: String!) {
     pageInfo { hasNextPage }
     nodes {
       ... on PullRequest {
-        url isDraft headRefOid
+        id url isDraft headRefOid
         author { login __typename }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
+      }
+    }
+  }
+}
+"""
+
+REVIEW_THREADS_QUERY = """
+query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      reviewThreads(first: 100) {
+        pageInfo { hasNextPage }
+        nodes {
+          isResolved
+          first: comments(first: 1) { nodes { author { login } } }
+          last: comments(last: 1) { nodes { author { login } } }
+        }
       }
     }
   }
@@ -245,6 +262,27 @@ def reviewed_on_head(votes: list[tuple[str, str, str | None]], account: str, sha
     return bool(mine) and mine[-1] == sha
 
 
+def commenter(thread: Any, key: str) -> str | None:
+    nodes = typed(thread[key], list, "nodes")
+    author = nodes[0]["author"] if nodes else None
+    return None if author is None else typed(author, str, "login").lower()
+
+
+def review_threads(cfg: Config, token: str, pr_id: str) -> Any:
+    return graphql(cfg, token, REVIEW_THREADS_QUERY, id=pr_id)["node"]["reviewThreads"]
+
+
+def held_by_me(threads: Any, account: str) -> bool:
+    if typed(threads, bool, "pageInfo", "hasNextPage"):
+        return False
+    mine = account.lower()
+    read = [
+        (typed(thread, bool, "isResolved"), commenter(thread, "first"), commenter(thread, "last"))
+        for thread in typed(threads, list, "nodes")
+    ]
+    return any(not resolved and first == last == mine for resolved, first, last in read)
+
+
 def review_skip(
     account: str,
     draft: bool,  # noqa: FBT001
@@ -265,7 +303,7 @@ def review_skip(
     return None
 
 
-def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
+def read_review(repo: Repo, cfg: Config, token: str, node: Any) -> Review:
     draft, url, sha = typed(node, bool, "isDraft"), typed(node, str, "url"), typed(node, str, "headRefOid")
     author = node["author"]
     login, typename = (
@@ -278,10 +316,14 @@ def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
     )
     votes = review_votes(node)
     skip = review_skip(repo.gh_account, draft, typename == "Bot" or is_bot(login, cfg.ignore_logins), votes, sha)
+    if skip in (None, "reviewed by me on this head") and held_by_me(
+        review_threads(cfg, token, typed(node, str, "id")), repo.gh_account
+    ):
+        return Review(url, sha, "waiting on the author", held=True)
     return Review(url, sha, skip)
 
 
 def list_others(repo: Repo, cfg: Config, token: str) -> tuple[list[Review], list[str]]:
     nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:", token)
-    reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, node))
+    reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, token, node))
     return reviews, failures
