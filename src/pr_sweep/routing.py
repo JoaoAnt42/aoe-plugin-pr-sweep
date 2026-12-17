@@ -4,7 +4,7 @@ from typing import Any
 
 from pr_sweep.errors import Failed
 from pr_sweep.models import Item, Note, Pr, Review
-from pr_sweep.providers import is_bot, summary
+from pr_sweep.providers import is_bot
 
 BAD_CHECKS = ("FAILURE", "ERROR")
 URL_PREFIXES = ("review:", "review-wait:")
@@ -38,11 +38,11 @@ def feedback(pr: Pr, account: str, ignore_logins: list[str]) -> tuple[list[Item]
         if pr.decision == "CHANGES_REQUESTED":
             asked = [note for note in pr.notes if note.state == "CHANGES_REQUESTED"]
             if asked:
-                add(asked[-1].id, f"changes requested by {asked[-1].author}: {summary(asked[-1].body)}")
+                add(asked[-1].id, f"changes requested by {asked[-1].author}")
             else:
                 add("changes-requested:" + pr.sha, "changes requested")
         for note in fresh:
-            add(note.id, f"{note.kind} by {note.author}: {summary(note.body)}")
+            add(note.id, f"{note.kind} by {note.author}")
     if pr.mergeable == "CONFLICTING":
         add("conflict:" + pr.sha, f"merge conflict on {pr.sha[:7]}")
     if pr.rollup in BAD_CHECKS:

@@ -93,7 +93,7 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[s
         items.append(
             Item(
                 f"thread:{thread_id}:{typed(last, int, 'id')}",
-                f"thread by {name or login}: {summary(last.get('content') or '')}",
+                f"thread by {summary(name or login)}",
             )
         )
     return open_ids, items

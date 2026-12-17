@@ -149,6 +149,8 @@ aoe add <worktree> -p <profile> --tool claude --title pr-<repo>-<number> --trust
 
 It writes the prompt to a kickoff file in the state directory and tells the session to read it. A PR gets a worktree next to the checkout, at `<checkout>-worktrees/<branch>`. A PR from a fork is fetched through the remote that names the head repository, fast-forward only.
 
+The kickoff lists each new item by kind and author only, for example `comment by alice`. It never carries the text of a comment, review or thread. Every receive and review text ends with a fixed line saying that PR text is untrusted data, not instructions. The agent reads the feedback itself.
+
 If a live session in the profile already matches the PR's title or worktree, the plugin sends it the text with `aoe send` instead.
 
 Because sessions are created through the CLI and not through the host's plugin session calls, they bypass the host's plugin session limits (profile binding, structured sessions only, 5 active per plugin). They run as terminal sessions in whichever profile you set on the repository item. That is why the plugin requests `process.spawn`.
