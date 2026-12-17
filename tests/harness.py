@@ -73,6 +73,22 @@ def author_of(login):
     return {"login": str(login), "__typename": "Bot" if isinstance(login, Bot) else "User"}
 
 
+def thread_lookup(authors):
+    if authors is None:
+        return None
+    return {
+        "comments": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [{"author": author_of(author)} for author in authors],
+        }
+    }
+
+
+def thread_entry(thread):
+    thread_id, resolved, *rest = thread
+    return {"id": thread_id, "isResolved": resolved, "_lookup": thread_lookup(rest[0] if rest else ["rev-a"])}
+
+
 def pr_node(
     number,
     repo=WIDGETS,
@@ -112,7 +128,7 @@ def pr_node(
         },
         "reviewThreads": {
             "pageInfo": {"hasNextPage": False},
-            "nodes": [{"id": i, "isResolved": r} for i, r in threads],
+            "nodes": [thread_entry(thread) for thread in threads],
         },
         "comments": {
             "pageInfo": {"hasPreviousPage": False},
@@ -127,8 +143,27 @@ def pr_node(
     }
 
 
-def review_node(number, repo="acme/revs", *, draft=False, author="rev-a", reviews=(), fork=None):
+def review_thread(resolved, first, last):
     return {
+        "isResolved": resolved,
+        "first": {"nodes": [{"author": author_of(first)}]},
+        "last": {"nodes": [{"author": author_of(last)}]},
+    }
+
+
+def review_node(
+    number,
+    repo="acme/revs",
+    *,
+    draft=False,
+    author="rev-a",
+    reviews=(),
+    fork=None,
+    review_threads=(),
+    more_threads=False,
+):
+    return {
+        "id": f"PR_{repo}#{number}",
         "url": pr_url(repo, number),
         "number": number,
         "isDraft": draft,
@@ -137,6 +172,10 @@ def review_node(number, repo="acme/revs", *, draft=False, author="rev-a", review
         "isCrossRepository": fork is not None,
         "headRepository": {"nameWithOwner": fork or repo},
         "author": author_of(author),
+        "reviewThreads": {
+            "pageInfo": {"hasNextPage": more_threads},
+            "nodes": [review_thread(*found) for found in review_threads],
+        },
         "reviews": {
             "pageInfo": {"hasPreviousPage": False},
             "nodes": [
@@ -304,6 +343,7 @@ class Fake:
         self.review_search = {}
         self.review_graphql = []
         self.graphql = []
+        self.lookups = []
         self.sessions = {}
         self.worktrees = {}
         self.add_rc = 0
@@ -321,6 +361,8 @@ class Fake:
         self.capture_text = None
         self.capture_rc = 0
         self.unexpected = []
+        self.gate_result = (0, "", "")
+        self.gate_calls = []
         self.remotes = {}
         self.az_users = {"shop": ME_SHOP, "ledger": ME_LEDGER}
         self.az_prs = {}
@@ -351,11 +393,18 @@ class Fake:
         if cmd[0] == "git" and cmd[1] != "-C" and cwd is not None:
             cmd = ["git", "-C", str(cwd), *cmd[1:]]
         self.calls.append((cmd, env))
+        if cmd[:2] == ["sh", "-c"]:
+            self.gate_calls.append((cmd, timeout))
+            return done(*self.gate_result)
         if cmd[:4] == [GH, "auth", "token", "-u"] and len(cmd) == 5:
             token = self.tokens.get(cmd[4])
             return done(0, token + "\n") if token else done(1, "", "no token for " + cmd[4])
+        if cmd[:3] == [GH, "api", "graphql"] and "node(id:" in " ".join(cmd):
+            return self.review_threads(cmd)
         if cmd[:3] == [GH, "api", "graphql"]:
             joined = " ".join(cmd)
+            if "nodes(ids" in joined:
+                return self.thread_lookup(joined, env)
             asked = re.search(r"repo:([^\s\"\\]+) is:pr is:open -author:([^\s\"\\]+)", joined)
             if asked:
                 self.review_graphql.append((asked.group(1), asked.group(2), env))
@@ -386,6 +435,47 @@ class Fake:
             return self.git(cmd, env)
         self.unexpected.append(cmd)
         return done(127, "", "unexpected command")
+
+    def review_threads(self, cmd):
+        pr_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
+        nodes = [
+            node
+            for answer in self.review_search.values()
+            if isinstance(answer, dict)
+            for node in answer["data"]["search"]["nodes"]
+            if node.get("id") == pr_id
+        ]
+        [node] = nodes
+        found = {"reviewThreads": node["reviewThreads"]} if "reviewThreads" in node else {}
+        return done(0, json.dumps({"data": {"node": found}}))
+
+    def thread_lookup(self, joined, env):
+        known, bodies = {}, {}
+        for answer in self.search.values():
+            data = answer.get("data") if isinstance(answer, dict) else None
+            found = data.get("search") if isinstance(data, dict) else None
+            for node in found.get("nodes", []) if isinstance(found, dict) else []:
+                for entry in node.get("reviewThreads", {}).get("nodes", []):
+                    if isinstance(entry["id"], str):
+                        known[entry["id"]] = entry["_lookup"]
+                        if "_lookup_body" in node:
+                            bodies[entry["id"]] = node["_lookup_body"]
+        asked = sorted(
+            (match.start(), thread_id)
+            for thread_id in known
+            for match in re.finditer(rf"(?<![\w:-]){re.escape(thread_id)}(?![\w:-])", joined)
+        )
+        ids = list(dict.fromkeys(thread_id for _, thread_id in asked))
+        self.lookups.append((ids, env))
+        for thread_id in ids:
+            if thread_id in bodies:
+                body = bodies[thread_id]
+                return done(0, body if isinstance(body, str) else json.dumps(body))
+        nodes = [None if known[i] is None else {"id": i, **known[i]} for i in ids]
+        missing = [{"type": "NOT_FOUND", "path": ["nodes", at]} for at, node in enumerate(nodes) if node is None]
+        if missing:
+            return done(1, json.dumps({"data": {"nodes": nodes}, "errors": missing}), "gh: Could not resolve to a node")
+        return done(0, json.dumps({"data": {"nodes": nodes}}))
 
     def add(self, cmd):
         path, profile, title, prompt = cmd[2], option(cmd, "-p"), option(cmd, "--title"), option(cmd, "--prompt")
@@ -581,6 +671,7 @@ class Harness:
         self.fake = Fake(self)
         self.inbox_mode = "overall"
         self.inbox_profile = "default"
+        self.gate = ""
         self.config_lines = []
         self.partial_profiles = set()
         self.extra = {
@@ -601,6 +692,7 @@ class Harness:
             inbox_mode=self.inbox_mode,
             inbox_profile=self.inbox_profile,
             gh_path=GH,
+            gate=self.gate,
             **self.extra,
         )
 

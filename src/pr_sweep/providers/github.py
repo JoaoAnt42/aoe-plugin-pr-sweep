@@ -4,9 +4,19 @@ from typing import Any
 
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
-from pr_sweep.models import Note, Pr, Review
+from pr_sweep.models import Note, Pr, Review, Thread
 from pr_sweep.proc import run
-from pr_sweep.providers import SHAPE_ERRORS, collect, is_bot, one_line, parse_json, reason, typed, unexpected
+from pr_sweep.providers import (
+    SHAPE_ERRORS,
+    collect,
+    is_bot,
+    one_line,
+    parse_json,
+    reason,
+    thread_of,
+    typed,
+    unexpected,
+)
 
 SEARCH_QUERY = """
 query($q: String!) {
@@ -29,15 +39,43 @@ query($q: String!) {
 }
 """
 
+THREAD_QUERY = """
+query($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    ... on PullRequestReviewThread {
+      id
+      comments(first: 100) { pageInfo { hasNextPage } nodes { author { login __typename } } }
+    }
+  }
+}
+"""
+
 REVIEW_QUERY = """
 query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
     pageInfo { hasNextPage }
     nodes {
       ... on PullRequest {
-        url isDraft headRefOid
+        id url isDraft headRefOid
         author { login __typename }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
+      }
+    }
+  }
+}
+"""
+
+REVIEW_THREADS_QUERY = """
+query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      reviewThreads(first: 100) {
+        pageInfo { hasNextPage }
+        nodes {
+          isResolved
+          first: comments(first: 1) { nodes { author { login } } }
+          last: comments(last: 1) { nodes { author { login } } }
+        }
       }
     }
   }
@@ -101,7 +139,31 @@ def head_repo_of(node: Any) -> str:
     return name if isinstance(name, str) else ""
 
 
-def read_pr(node: Any) -> Pr:
+def thread_authors(node: Any, cfg: Config) -> list[tuple[str, bool]]:
+    comments = node["comments"]
+    if typed(comments, bool, "pageInfo", "hasNextPage"):
+        raise Failed("more than 100 comments in a review thread")
+    authors = []
+    for item in comments["nodes"]:
+        author = item["author"]
+        if author is None:
+            authors.append(("ghost", False))
+        else:
+            login = typed(author, str, "login")
+            authors.append((login, typed(author, str, "__typename") == "Bot" or is_bot(login, cfg.ignore_logins)))
+    return authors
+
+
+def read_threads(ids: list[str], cfg: Config, token: str, account: str) -> list[Thread]:
+    if not ids:
+        return []
+    found = typed(graphql(cfg, token, THREAD_QUERY, ids=ids), list, "nodes")
+    return [
+        thread_of(thread_id, thread_authors(node, cfg), account) for thread_id, node in zip(ids, found, strict=True)
+    ]
+
+
+def read_pr(node: Any, cfg: Config, token: str, account: str) -> Pr:
     threads = node["reviewThreads"]
     if typed(threads, bool, "pageInfo", "hasNextPage"):
         raise Failed("more than 100 review threads")
@@ -111,6 +173,7 @@ def read_pr(node: Any) -> Pr:
     if decision is not None:
         typed(node, str, "reviewDecision")
     cross = typed(node, bool, "isCrossRepository")
+    unresolved = [typed(item, str, "id") for item in threads["nodes"] if not typed(item, bool, "isResolved")]
     return Pr(
         typed(node, str, "url"),
         typed(node, int, "number"),
@@ -118,7 +181,7 @@ def read_pr(node: Any) -> Pr:
         typed(node, str, "headRefOid"),
         typed(node, str, "headRefName"),
         moment(commit, "committedDate"),
-        [typed(item, str, "id") for item in threads["nodes"] if not typed(item, bool, "isResolved")],
+        read_threads(unresolved, cfg, token, account),
         notes_of(node, "comment") + notes_of(node, "review"),
         None if rollup is None else typed(rollup, str, "state"),
         typed(node, str, "title"),
@@ -131,19 +194,28 @@ def github_url(node: Any) -> str | None:
     return node["url"] if isinstance(node, dict) and isinstance(node.get("url"), str) else None
 
 
-def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str) -> list[Any]:
-    search = f"repo:{repo.name} is:pr is:open {qualifier}{repo.gh_account}"
-    result = run(
-        [cfg.gh_path, "api", "graphql", "-f", f"query={query}", "-f", f"q={search}"],
-        env=gh_env(token),
-    )
+def graphql(cfg: Config, token: str, query: str, **variables: str | list[str]) -> Any:
+    fields = []
+    for name, value in variables.items():
+        for item in value if isinstance(value, list) else [value]:
+            fields += ["-f", f"{name}{'[]' if isinstance(value, list) else ''}={item}"]
+    result = run([cfg.gh_path, "api", "graphql", "-f", f"query={query}", *fields], env=gh_env(token))
     if result.returncode:
         raise Failed(reason(result))
     answer = parse_json(result.stdout)
     try:
         if answer.get("errors"):
             raise Failed(one_line(str(answer["errors"])))
-        found = answer["data"]["search"]
+        return answer["data"]
+    except SHAPE_ERRORS as error:
+        raise Failed(unexpected(error)) from None
+
+
+def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str) -> list[Any]:
+    search = f"repo:{repo.name} is:pr is:open {qualifier}{repo.gh_account}"
+    data = graphql(cfg, token, query, q=search)
+    try:
+        found = data["search"]
         if typed(found, bool, "pageInfo", "hasNextPage"):
             raise Failed("more than 100 open PRs")
         return typed(found, list, "nodes")
@@ -153,7 +225,11 @@ def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str
 
 def list_mine(repo: Repo, cfg: Config, token: str) -> tuple[list[Pr], list[str], list[str]]:
     nodes = search_nodes(repo, cfg, SEARCH_QUERY, "author:", token)
-    return collect(nodes, github_url, lambda node, _: None if typed(node, bool, "isDraft") else read_pr(node))
+    return collect(
+        nodes,
+        github_url,
+        lambda node, _: None if typed(node, bool, "isDraft") else read_pr(node, cfg, token, repo.gh_account),
+    )
 
 
 def review_votes(node: Any) -> list[tuple[str, str, str | None]]:
@@ -186,6 +262,27 @@ def reviewed_on_head(votes: list[tuple[str, str, str | None]], account: str, sha
     return bool(mine) and mine[-1] == sha
 
 
+def commenter(thread: Any, key: str) -> str | None:
+    nodes = typed(thread[key], list, "nodes")
+    author = nodes[0]["author"] if nodes else None
+    return None if author is None else typed(author, str, "login").lower()
+
+
+def review_threads(cfg: Config, token: str, pr_id: str) -> Any:
+    return graphql(cfg, token, REVIEW_THREADS_QUERY, id=pr_id)["node"]["reviewThreads"]
+
+
+def held_by_me(threads: Any, account: str) -> bool:
+    if typed(threads, bool, "pageInfo", "hasNextPage"):
+        return False
+    mine = account.lower()
+    read = [
+        (typed(thread, bool, "isResolved"), commenter(thread, "first"), commenter(thread, "last"))
+        for thread in typed(threads, list, "nodes")
+    ]
+    return any(not resolved and first == last == mine for resolved, first, last in read)
+
+
 def review_skip(
     account: str,
     draft: bool,  # noqa: FBT001
@@ -206,7 +303,7 @@ def review_skip(
     return None
 
 
-def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
+def read_review(repo: Repo, cfg: Config, token: str, node: Any) -> Review:
     draft, url, sha = typed(node, bool, "isDraft"), typed(node, str, "url"), typed(node, str, "headRefOid")
     author = node["author"]
     login, typename = (
@@ -219,10 +316,14 @@ def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
     )
     votes = review_votes(node)
     skip = review_skip(repo.gh_account, draft, typename == "Bot" or is_bot(login, cfg.ignore_logins), votes, sha)
+    if skip in (None, "reviewed by me on this head") and held_by_me(
+        review_threads(cfg, token, typed(node, str, "id")), repo.gh_account
+    ):
+        return Review(url, sha, "waiting on the author", held=True)
     return Review(url, sha, skip)
 
 
 def list_others(repo: Repo, cfg: Config, token: str) -> tuple[list[Review], list[str]]:
     nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:", token)
-    reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, node))
+    reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, token, node))
     return reviews, failures

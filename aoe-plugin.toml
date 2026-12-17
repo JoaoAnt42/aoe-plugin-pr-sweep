@@ -7,7 +7,7 @@
 
 id = "io.github.joaoant42.pr-sweep"
 name = "PR Sweep"
-version = "0.1.0"
+version = "0.1.1"
 api_version = 38
 aoe_version = ">=1.28.0, <2.0.0"
 description = "Sweeps your PRs on GitHub and Azure DevOps on a schedule and hands the ones that need you to aoe sessions."
@@ -170,6 +170,13 @@ default = 3
 min = 0
 max = 100
 advanced = true
+
+[[settings]]
+key = "gate"
+label = "Gate command"
+description = "A shell command run with sh -c before each run. Exit 0 runs as normal. Exit 124, 126 or 127 means it could not run and counts as open. Any other exit makes the run a dry run. Empty means no gate."
+type = "string"
+default = ""
 
 [[settings]]
 key = "gh_path"

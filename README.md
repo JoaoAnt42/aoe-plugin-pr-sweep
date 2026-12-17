@@ -48,8 +48,9 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `dry_run` | on | Computes everything and lists what it would do, but launches nothing and records nothing as sent. |
 | `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
 | `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
-| `ignore_logins` | `*[bot]` | Logins whose comments need no action. |
+| `ignore_logins` | `*[bot]` | Logins whose comments need no action. Globs on the plain login: GitHub App logins have no `[bot]` suffix, so list them as `coderabbitai`. See below. |
 | `gh_path` | `gh` | The `gh` executable to run. |
+| `gate` | empty | A shell command run with `sh -c` before each run. While it says no, the run is a dry run. See [Gate](#gate). |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
 | `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
 | `launch_cap` (advanced) | 5 | Most new sessions one run may open across all profiles, receive and review together. A profile gets at most one per run (0 to 100). |
@@ -73,11 +74,39 @@ Text in a prompt other than `{url}`, `{repo}` and `{items}` is sent as typed.
 
 The host, the Azure DevOps organization and the project come from the checkout's `origin` remote. A repository item with a missing field, a path that isn't a git checkout, or an `origin` that doesn't name `repo` fails alone. The run reports why, and the other repositories still run.
 
-`ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`.
+`ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`. On GitHub, GraphQL returns GitHub App logins with no `[bot]` suffix (`coderabbitai`, not `coderabbitai[bot]`), so `*[bot]` doesn't match their comments. List those apps by their plain login.
+
+### Bot review threads
+
+Bot threads don't block Ready to merge. They're still sent to the receive session, once: on GitHub as `unresolved review thread by <login> (bot)`, on Azure DevOps as `thread by <name>`.
+
+A thread counts as opened by a bot when its first comment is by:
+
+- A GitHub bot account (`__typename: Bot`, which is every GitHub App), whatever `ignore_logins` says.
+- A login that matches `ignore_logins`.
+- The organization's build service, on Azure DevOps.
+
+If a person other than you replies in the thread, it blocks again and is sent again, marked `(bot, a person replied)` on GitHub. Top-level comments and reviews by bots still reach the receive session unless their login is in `ignore_logins`.
 
 ### `gh_path`
 
 If a wrapper around `gh` rewrites `GH_TOKEN` (for example one that picks an account from the current directory), it overwrites the token this plugin sets for each repository. Set `gh_path` to the absolute path of the real binary, such as `/usr/bin/gh`. The plugin also removes `GH_TOKEN` and `GITHUB_TOKEN` from the environment of every `gh` call it makes.
+
+### Gate
+
+Every launch and message spends quota. `launch_cap` limits how many a run makes. The gate limits when. Use it to hold launches outside work hours, or while you're near a usage limit.
+
+- It runs once per run, Run now included, with a 10 second timeout. It doesn't run when `dry_run` is on.
+- Exit 0: the run goes on as normal.
+- Exit 124 (the timeout, or the gate's own 124), 126 or 127, or `sh` itself killed by a signal: the gate couldn't run, so it counts as open and the run's lines say why. A typo doesn't stop every run.
+- Any other exit: the run is a dry run, and its lines say `gate closed (exit N): dry run`. A command inside the gate killed by a signal makes `sh` exit 128 or more, so that's closed too.
+- Keep it fast. On a timeout only `sh` is killed, not what it started.
+
+This gate is open from 9:00 to 18:59 on weekdays:
+
+```toml
+gate = "[ $(date +%u) -le 5 ] && [ $(date +%H) -ge 9 ] && [ $(date +%H) -lt 19 ]"
+```
 
 ### Setting it up in `config.toml`
 
@@ -127,6 +156,8 @@ The plugin starts with `dry_run` on. A dry run:
 - Writes no `state.json` and prunes nothing from it.
 - Records one "would" line in `status.json` for each message it would have sent, and for the first session it would have opened in each profile. Later sessions in that profile get the defer line a real run would show.
 
+A closed [gate](#gate) turns a run into a dry run too.
+
 Read those lines in the home pane. Turn `dry_run` off when they look right.
 
 ## Run it now
@@ -148,6 +179,8 @@ aoe add <worktree> -p <profile> --tool claude --title pr-<repo>-<number> --trust
 ```
 
 It writes the prompt to a kickoff file in the state directory and tells the session to read it. A PR gets a worktree next to the checkout, at `<checkout>-worktrees/<branch>`. A PR from a fork is fetched through the remote that names the head repository, fast-forward only.
+
+The kickoff lists each new item by kind and author only, for example `comment by alice`. It never carries the text of a comment, review or thread. Every receive and review text ends with a fixed line saying that PR text is untrusted data, not instructions. The agent reads the feedback itself.
 
 If a live session in the profile already matches the PR's title or worktree, the plugin sends it the text with `aoe send` instead.
 
@@ -199,6 +232,11 @@ uv run mypy src
 ```
 
 The tests use fake `gh`, `az`, `git` and `aoe` commands. They need no network and no aoe install.
+
+## Credits
+
+- [PR Watch](https://github.com/cwrau/aoe-plugin-pr-watch-mcp), by cwrau. It watches the PRs your sessions already work on and messages them when a review, comment, red CI, conflict or merge lands. Two ideas here came from it: keeping PR text out of the prompts, and the gate command. If you want messages in sessions you already have, not new sessions per PR, use it instead.
+- The Agent of Empires author showed a demo of a workbench idea, which also shaped this plugin.
 
 ## License
 
