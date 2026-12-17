@@ -233,8 +233,9 @@ def test_dry_run_prints_routes_and_changes_nothing(h):
 
 
 def test_dry_run_calls_nothing_that_writes_and_says_what_it_would_do(h):
-    h.add_repo(prs=[asks(1), asks(2), ready_pr(3)])
-    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, "acme/revs")])
+    h.add_repo(prs=[asks(2), ready_pr(3)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
+    h.add_repo("acme/revs", profile="reviews", review_only=True, review_prs=[review_node(1, "acme/revs")])
     h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
     before = {
         pr_url(WIDGETS, 9): ["gone"],
@@ -250,7 +251,7 @@ def test_dry_run_calls_nothing_that_writes_and_says_what_it_would_do(h):
     assert not h.kickoffs.exists() or list(h.kickoffs.glob("*")) == []
     would = h.lines_with("would")
     assert len(would) == 4, h.out
-    for needle in ("pr-widgets-1", "s-two", "review-revs", "pr-sweep"):
+    for needle in ("pr-gadgets-1", "s-two", "review-revs", "pr-sweep"):
         assert sum(needle in line for line in would) == 1, (needle, would)
 
 
@@ -556,7 +557,11 @@ SESSION_CASES = [
         None,
     ),
     ("another title is ignored", [session("s-ip", "other")], None),
-    ("titled session at another path is ignored", [session("s-title", "pr-widgets-289", path="/elsewhere")], None),
+    (
+        "titled session at another path keeps the profile busy",
+        [session("s-title", "pr-widgets-289", path="/elsewhere")],
+        "busy",
+    ),
     (
         "newest of two titled sessions wins",
         [
@@ -591,7 +596,12 @@ def test_existing_session_gets_the_kickoff_by_title(h, profile, label, sessions,
     ]
     assert h.run() == 0, h.out
     assert ["aoe", "list", "--json", "--all", "-p", profile] in [c for c, _ in h.fake.calls]
-    if target is None:
+    if target == "busy":
+        assert h.sends() == []
+        assert h.adds() == []
+        assert h.lines_with("defer") == [f"defer {url}: profile {profile} busy with pr-widgets-289"]
+        assert url not in h.snapshot()
+    elif target is None:
         assert h.sends() == []
         assert placed(h.adds()) == [(wt(path, "feat/pr-289"), "pr-widgets-289", profile)]
     else:
@@ -1155,14 +1165,15 @@ def test_a_state_file_that_is_not_a_map_of_string_lists_fails_the_run_and_change
 
 
 def test_state_is_saved_atomically_after_each_pr(h):
-    h.add_repo(prs=[comment_on(1), comment_on(2)])
+    h.add_repo(prs=[comment_on(1)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(2, "acme/gadgets")])
     with mock.patch("os.replace", wraps=os.replace) as replace:
         assert h.run() == 0, h.out
     assert str(h.state) in [str(call.args[1]) for call in replace.call_args_list]
     assert h.fake.state_at_launch[0] is None
     assert [key for key in h.fake.state_at_launch[1] if not key.startswith("lines:")] == [pr_url(WIDGETS, 1)]
     assert set(os.listdir(h.state_dir)) - {"kickoffs"} == {"state.json"}
-    assert set(json.loads(h.state.read_text())) == {pr_url(WIDGETS, 1), pr_url(WIDGETS, 2)}
+    assert set(json.loads(h.state.read_text())) == {pr_url(WIDGETS, 1), pr_url("acme/gadgets", 2)}
 
 
 LIST_ANSWERS = {
@@ -1203,13 +1214,15 @@ def test_aoe_list_failure_fails_the_inbox_message_with_one_line(h, answer):
 
 def test_a_kickoffs_folder_that_is_a_file_fails_only_the_pr_that_needs_a_new_session(h):
     url = lambda n: pr_url(WIDGETS, n)
-    h.add_repo(prs=[comment_on(1), comment_on(2), ready_pr(3)])
+    gadgets = pr_url("acme/gadgets", 1)
+    h.add_repo(prs=[comment_on(2), ready_pr(3)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
     h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
     with_inbox(h, "s-ready")
     h.state_dir.mkdir(parents=True)
     h.kickoffs.write_text("not a directory")
     assert h.run() == 1, h.out
-    assert len(h.failure_lines(url(1))) == 1, h.out
+    assert len(h.failure_lines(gadgets)) == 1, h.out
     assert h.adds() == []
     assert [send[4] for send in h.sends()] == ["s-two"]
     assert [send[4] for send in h.inbox_sends()] == ["s-ready"]
@@ -1228,15 +1241,16 @@ def test_a_kickoffs_folder_that_is_a_file_fails_an_inbox_message_that_needs_a_ne
 
 
 def test_a_failed_state_save_is_reported_and_the_run_goes_on(h):
-    h.add_repo(prs=[comment_on(1), comment_on(2), ready_pr(3)])
+    h.add_repo(prs=[comment_on(2), ready_pr(3)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
     h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
     with_inbox(h, "s-ready")
     h.write_state({pr_url(WIDGETS, 9): ["old"]})
     before = h.state_text()
     with mock.patch("os.replace", side_effect=OSError("disk full")):
         assert h.run() == 1
-    assert any(pr_url(WIDGETS, 1) in line and "disk full" in line for line in h.lines), h.out
-    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert any(pr_url("acme/gadgets", 1) in line and "disk full" in line for line in h.lines), h.out
+    assert titles(h.adds()) == ["pr-gadgets-1"]
     assert [send[4] for send in h.sends()] == ["s-two"]
     assert [send[4] for send in h.inbox_sends()] == ["s-ready"]
     assert h.state_text() == before
@@ -1310,9 +1324,9 @@ def test_each_sweep_repo_runs_with_its_profile_and_account_at_its_configured_che
     cases = [
         ("acme/widgets", "p1", "acct-a", None),
         ("acme/gadgets", "p2", "acct-b", None),
-        ("acme/gizmos", "p1", "acct-a", None),
-        ("acme/dotfiles", "p2", "acct-b", h.tmp / "elsewhere" / "dotfiles"),
-        ("acme/nested", "p1", "acct-a", h.checkouts / "group" / "nested"),
+        ("acme/gizmos", "p3", "acct-a", None),
+        ("acme/dotfiles", "p4", "acct-b", h.tmp / "elsewhere" / "dotfiles"),
+        ("acme/nested", "p5", "acct-a", h.checkouts / "group" / "nested"),
     ]
     expected, queried = [], []
     for number, (name, profile, account, where) in enumerate(cases, 1):
@@ -1335,7 +1349,7 @@ def test_ado_prs_are_listed_per_creator_with_the_repo_azure_dirs_and_keyed_by_ur
     shop = h.add_shop(prs=[ado_pr(101), ado_pr(102, draft=True), ado_pr(103)])
     h.fake.az_threads[101] = threads_answer(thread(1, [comment(11, REV_A)]))
     h.fake.az_threads[102] = threads_answer(thread(1, [comment(11, REV_A)]))
-    ledger = h.add_ledger(prs=[ado_pr(201, creator=ME_LEDGER)])
+    ledger = h.add_ledger(prs=[ado_pr(201, creator=ME_LEDGER)], profile="other")
     h.fake.az_threads[201] = threads_answer(thread(2, [comment(21, person("rev@ledger.example"))]))
     assert h.run() == 0, h.out
     assert set(h.snapshot() or {}) == {shop_url(101), ledger_url(201)}
@@ -1347,7 +1361,7 @@ def test_ado_prs_are_listed_per_creator_with_the_repo_azure_dirs_and_keyed_by_ur
     assert sorted(placed(h.adds())) == sorted(
         [
             (wt(shop, "feat/ado-101"), "pr-storefront-101", "work"),
-            (wt(ledger, "feat/ado-201"), "pr-ledger-api-201", "work"),
+            (wt(ledger, "feat/ado-201"), "pr-ledger-api-201", "other"),
         ]
     )
     assert shop_url(101) in h.fake.kickoffs["pr-storefront-101"]
@@ -1456,7 +1470,7 @@ def test_ado_receive_items_and_the_ready_rule(h):
         ),
         215: (ado_pr(215, reviewers=[reviewer(REV_A["uniqueName"], 0)]), None, []),
     }
-    h.add_shop(prs=[pr for pr, _, _ in prs.values()])
+    shop = h.add_shop(prs=[pr for pr, _, _ in prs.values()])
     for number, (_, threads, policies) in prs.items():
         if threads:
             h.fake.az_threads[number] = threads
@@ -1480,6 +1494,10 @@ def test_ado_receive_items_and_the_ready_rule(h):
     for number, text in waits.items():
         assert h.route_lines(shop_url(number)) == [f"{shop_url(number)} {text}"], number
     assert not h.state.exists()
+    h.fake.sessions["work"] = [
+        session(f"s-{number}", f"pr-storefront-{number}", path=wt(shop, f"feat/ado-{number}"))
+        for number in (201, 202, 203, 204)
+    ]
     assert h.run() == 0, h.out
     reviewer_b = REV_B["uniqueName"]
     assert h.snapshot() == {
@@ -1577,7 +1595,7 @@ def test_malformed_az_output_fails_only_that_repo_or_pr(h, label, case, scope):
         case(broken)
     h.add_shop(prs=[broken, ado_pr(302)])
     h.fake.az_threads[302] = threads_answer(thread(1, [comment(11, REV_A)]))
-    h.add_ledger(prs=[ado_pr(401, creator=ME_LEDGER)])
+    h.add_ledger(prs=[ado_pr(401, creator=ME_LEDGER)], profile="other")
     h.fake.az_threads[401] = threads_answer(thread(2, [comment(21, person("rev@ledger.example"))]))
     if scope == "repo":
         h.fake.az_prs[SHOP_REPO] = case
@@ -1696,10 +1714,9 @@ def test_the_ci_round_cap_follows_the_setting(h):
 
 
 def test_an_existing_worktree_is_used_and_a_live_session_needs_none(h):
-    path = h.add_repo(
-        prs=[pr_node(9, branch="feat/other", threads=[("t9", False)]), pr_node(10, threads=[("t10", False)])]
-    )
-    h.fake.sessions["work"] = [pr_session(h, "s-10", 10)]
+    path = h.add_repo(prs=[pr_node(9, branch="feat/other", threads=[("t9", False)])])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(10, "acme/gadgets")])
+    h.fake.sessions["work"] = [pr_session(h, "s-10", 10, checkout="gadgets", profile="other")]
     existing = h.worktree_with(path, "feat/other")
     assert h.run() == 0, h.out
     assert placed(h.adds()) == [(str(existing), "pr-widgets-9", "work")]
@@ -1932,38 +1949,47 @@ def test_a_live_session_at_the_prs_worktree_path_gets_the_feedback_when_none_has
         assert h.snapshot()[url] == ["c-1"]
 
 
+def one_pr_per_profile(h, count):
+    return [
+        h.add_repo(f"acme/r{number}", profile=f"p{number}", prs=[asks(1, f"acme/r{number}")])
+        for number in range(1, count + 1)
+    ]
+
+
 def test_a_send_to_the_session_at_the_worktree_path_does_not_count_toward_the_launch_cap(h):
-    path = h.add_repo(prs=[asks(number) for number in range(1, 7)])
-    existing = h.worktree_with(path, "feat/pr-1")
-    h.fake.sessions["work"] = [session("s-path", "other", path=existing)]
+    paths = one_pr_per_profile(h, 6)
+    existing = h.worktree_with(paths[0], "feat/pr-1")
+    h.fake.sessions["work"] = [session("s-path", "other", profile="p1", path=existing)]
     assert h.run() == 0, h.out
     assert [send[4] for send in h.sends()] == ["s-path"]
-    assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(2, 7)]
+    assert titles(h.adds()) == [f"pr-r{number}-1" for number in range(2, 7)]
     assert h.lines_with("defer") == []
-    assert set(h.snapshot()) == {pr_url(WIDGETS, number) for number in range(1, 7)}
+    assert set(h.snapshot()) == {pr_url(f"acme/r{number}", 1) for number in range(1, 7)}
 
 
 def test_at_most_five_sessions_are_created_per_run_and_sends_do_not_count(h):
-    h.add_repo(prs=[asks(number) for number in range(1, 11)])
-    h.fake.sessions["work"] = [pr_session(h, f"s-{number}", number) for number in (8, 9, 10)]
-    url = lambda number: pr_url(WIDGETS, number)
+    one_pr_per_profile(h, 10)
+    h.fake.sessions["work"] = [
+        pr_session(h, f"s-{number}", 1, checkout=f"r{number}", profile=f"p{number}") for number in (8, 9, 10)
+    ]
+    url = lambda number: pr_url(f"acme/r{number}", 1)
     assert h.run() == 0, h.out
-    assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(1, 6)]
+    assert titles(h.adds()) == [f"pr-r{number}-1" for number in range(1, 6)]
     assert sorted(send[4] for send in h.sends()) == ["s-10", "s-8", "s-9"]
     assert h.lines_with("defer") == [f"defer {url(6)}: launch cap", f"defer {url(7)}: launch cap"]
     assert set(h.snapshot() or {}) == {url(number) for number in (1, 2, 3, 4, 5, 8, 9, 10)}
     assert h.run() == 0, h.out
-    assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(1, 8)]
+    assert titles(h.adds()) == [f"pr-r{number}-1" for number in range(1, 8)]
     assert h.lines_with("defer") == []
     assert set(h.snapshot() or {}) == {url(number) for number in range(1, 11)}
 
 
 def test_the_launch_cap_follows_the_setting(h):
     h.extra["launch_cap"] = 2
-    h.add_repo(prs=[asks(number) for number in range(1, 5)])
+    one_pr_per_profile(h, 4)
     assert h.run() == 0, h.out
-    assert titles(h.adds()) == ["pr-widgets-1", "pr-widgets-2"]
-    assert h.lines_with("defer") == [f"defer {pr_url(WIDGETS, n)}: launch cap" for n in (3, 4)]
+    assert titles(h.adds()) == ["pr-r1-1", "pr-r2-1"]
+    assert h.lines_with("defer") == [f"defer {pr_url(f'acme/r{n}', 1)}: launch cap" for n in (3, 4)]
 
 
 def two_profiles(h):
@@ -2243,14 +2269,20 @@ def test_an_ado_repo_with_azure_dirs_gets_the_azure_prefix_line_in_its_prompt(h,
     if kind == "receive":
         h.add_shop(prs=[ado_pr(101)])
         h.fake.az_threads[101] = threads_answer(thread(1, [comment(11, REV_A)]))
-        h.add_repo("acme/plain", account="acct-plain", prs=[asks(5, "acme/plain")])
-        h.add_ledger(prs=[ado_pr(201, creator=ME_LEDGER)])
+        h.add_repo("acme/plain", account="acct-plain", profile="plain", prs=[asks(5, "acme/plain")])
+        h.add_ledger(prs=[ado_pr(201, creator=ME_LEDGER)], profile="other")
         h.fake.az_threads[201] = threads_answer(thread(2, [comment(21, person("rev@ledger.example"))]))
         title = "pr-storefront-101"
     else:
         h.add_shop(review_only=True, review_prs=[ado_review(1)])
-        h.add_ledger(review_only=True, review_prs=[ado_review(2, creator="dev-x@ledger.example")])
-        h.add_repo("acme/plain", account="acct-plain", review_only=True, review_prs=[review_node(3, "acme/plain")])
+        h.add_ledger(review_only=True, review_prs=[ado_review(2, creator="dev-x@ledger.example")], profile="other")
+        h.add_repo(
+            "acme/plain",
+            account="acct-plain",
+            profile="plain",
+            review_only=True,
+            review_prs=[review_node(3, "acme/plain")],
+        )
         title = "review-storefront"
     assert h.run() == 0, h.out
     text = h.fake.kickoffs[title]
@@ -2422,17 +2454,17 @@ def test_the_receive_pass_never_sends_into_a_review_session_at_a_checkout_on_my_
     h.fake.worktrees[str(path)] = f"worktree {path}\nHEAD {'0' * 40}\nbranch refs/heads/feat/pr-1\n\n"
     h.fake.sessions["work"] = [session("s-checkout", title, path=path)]
     assert h.run() == 0, h.out
+    assert h.adds() == []
     if sent:
         assert [send[4] for send in h.sends()] == ["s-checkout"]
-        assert h.adds() == []
     else:
         assert h.sends() == []
-        assert titles(h.adds()) == ["pr-widgets-1"]
+        assert h.lines_with("defer") == [f"defer {pr_url(WIDGETS, 1)}: profile work busy with review-widgets"]
 
 
 def test_a_failed_save_after_a_batch_launch_prints_one_line_and_the_next_repo_still_runs(h):
     h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
-    h.add_repo("acme/more", review_only=True, review_prs=[review_node(1, "acme/more")])
+    h.add_repo("acme/more", profile="other", review_only=True, review_prs=[review_node(1, "acme/more")])
     with mock.patch("os.replace", side_effect=OSError("disk full")):
         assert h.run() == 1, h.out
     assert titles(h.adds()) == ["review-revs", "review-more"]
@@ -2594,12 +2626,19 @@ def test_a_failing_aoe_list_prints_one_line_for_the_repo_and_launches_and_saves_
 
 
 def test_a_repo_batch_is_one_launch_after_the_receive_launches_and_a_capped_repo_waits(h):
-    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(number) for number in (1, 2)])
-    h.add_repo("acme/more", review_only=True, review_prs=[review_node(number, "acme/more") for number in (1, 2)])
-    h.add_repo(WIDGETS, prs=[asks(number) for number in range(1, 5)])
+    h.extra["launch_cap"] = 3
+    h.add_repo("acme/revs", profile="reviews", review_only=True, review_prs=[review_node(number) for number in (1, 2)])
+    h.add_repo(
+        "acme/more",
+        profile="more",
+        review_only=True,
+        review_prs=[review_node(number, "acme/more") for number in (1, 2)],
+    )
+    h.add_repo(WIDGETS, prs=[asks(1)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
     url = lambda number, repo="acme/revs": pr_url(repo, number)
     assert h.run() == 0, h.out
-    assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(1, 5)] + ["review-revs"]
+    assert titles(h.adds()) == ["pr-widgets-1", "pr-gadgets-1", "review-revs"]
     assert h.lines_with("defer") == ["defer acme/more: launch cap"]
     assert sorted(key for key in h.snapshot() if key.startswith("review:")) == sorted(
         f"review:{url(number)}" for number in (1, 2)
@@ -2610,7 +2649,7 @@ def test_a_repo_batch_is_one_launch_after_the_receive_launches_and_a_capped_repo
         assert f"- {url(number)}: opened a review session" in sent.splitlines()
         assert url(number, "acme/more") not in sent
     assert h.run() == 0, h.out
-    assert titles(h.adds())[5:] == ["review-more"]
+    assert titles(h.adds())[3:] == ["review-more"]
     assert h.lines_with("defer") == []
     assert sorted(key for key in h.snapshot() if key.startswith("review:")) == sorted(
         f"review:{url(number, repo)}" for repo in ("acme/revs", "acme/more") for number in (1, 2)
@@ -2755,23 +2794,24 @@ def test_a_fork_pr_from_the_branch_of_the_main_checkout_uses_it_only_when_it_tra
         assert url not in (h.snapshot() or {})
 
 
-def two_apis(h):
+def two_apis(h, second_profile="work"):
     one = h.add_repo("o1/api", prs=[asks(5, "o1/api")], where=h.checkouts / "o1-api")
-    two = h.add_repo("o2/api", prs=[asks(5, "o2/api")], where=h.checkouts / "o2-api")
+    two = h.add_repo("o2/api", profile=second_profile, prs=[asks(5, "o2/api")], where=h.checkouts / "o2-api")
     return one, two
 
 
 def test_a_titled_session_counts_only_at_the_worktree_of_its_own_pr(h):
-    one, two = two_apis(h)
+    one, _ = two_apis(h)
     h.fake.sessions["work"] = [session("s-o1", "pr-api-5", path=wt(one, "feat/pr-5"))]
     assert h.run() == 0, h.out
     assert [send[4] for send in h.sends()] == ["s-o1"]
-    assert placed(h.adds()) == [(wt(two, "feat/pr-5"), "pr-api-5", "work")]
-    assert set(h.snapshot()) >= {pr_url("o1/api", 5), pr_url("o2/api", 5)}
+    assert h.adds() == []
+    assert h.lines_with("defer") == [f"defer {pr_url('o2/api', 5)}: profile work busy with pr-api-5"]
+    assert set(h.snapshot()) == {pr_url("o1/api", 5)}
 
 
 def test_two_repos_with_the_same_short_name_get_their_own_kickoff_files(h):
-    two_apis(h)
+    two_apis(h, "other")
     assert h.run() == 0, h.out
     first, second = h.adds()
     assert first.kickoff != second.kickoff
@@ -2781,7 +2821,13 @@ def test_two_repos_with_the_same_short_name_get_their_own_kickoff_files(h):
 
 def test_two_repos_with_the_same_short_name_get_their_own_review_kickoff_files(h):
     h.add_repo("o1/api", review_only=True, review_prs=[review_node(1, "o1/api")], where=h.checkouts / "o1-api")
-    h.add_repo("o2/api", review_only=True, review_prs=[review_node(1, "o2/api")], where=h.checkouts / "o2-api")
+    h.add_repo(
+        "o2/api",
+        profile="other",
+        review_only=True,
+        review_prs=[review_node(1, "o2/api")],
+        where=h.checkouts / "o2-api",
+    )
     assert h.run() == 0, h.out
     first, second = h.adds()
     assert first.kickoff != second.kickoff
@@ -2810,11 +2856,174 @@ def test_a_kickoff_that_is_not_confirmed_is_still_recorded_and_reported(h, kind)
 
 def test_a_failed_add_counts_toward_the_launch_cap(h):
     h.extra["launch_cap"] = 1
-    h.add_repo(prs=[asks(1), asks(2)])
+    h.add_repo(prs=[asks(1)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(2, "acme/gadgets")])
     h.fake.add_rc = 1
     assert h.run() == 1, h.out
     assert titles(h.adds()) == ["pr-widgets-1"]
-    assert h.lines_with("defer") == [f"defer {pr_url(WIDGETS, 2)}: launch cap"]
+    assert h.lines_with("defer") == [f"defer {pr_url('acme/gadgets', 2)}: launch cap"]
+
+
+@pytest.mark.parametrize("title", ["pr-widgets-9", "review-widgets", "pr-gadgets-9"])
+def test_a_live_session_of_the_profile_defers_a_pr_that_needs_a_new_one_until_it_is_gone(h, title):
+    url = pr_url(WIDGETS, 1)
+    h.add_repo(prs=[comment_on(1)])
+    h.add_repo("acme/gadgets", prs=[])
+    h.fake.sessions["work"] = [session("s-live", title)]
+    assert h.run() == 0, h.out
+    assert h.adds() == []
+    assert h.git_commands("fetch") == []
+    assert h.git_commands("worktree", "add") == []
+    assert h.lines_with("defer") == [f"defer {url}: profile work busy with {title}"]
+    assert h.snapshot() == {}
+    h.fake.sessions["work"] = []
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert h.lines_with("defer") == []
+    assert set(h.snapshot()) == {url}
+
+
+def test_a_live_session_of_the_profile_defers_a_review_batch_until_it_is_gone(h, host):
+    title = f"pr-{host.repo}-9"
+    host.add(h, [1, 2], profile="work")
+    h.fake.sessions["work"] = [session("s-live", title)]
+    assert h.run() == 0, h.out
+    assert h.adds() == []
+    assert h.lines_with("defer") == [f"defer {host.name}: profile work busy with {title}"]
+    assert h.snapshot() == {}
+    h.fake.sessions["work"] = []
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == [f"review-{host.repo}"]
+    assert set(h.snapshot()) == {f"review:{host.url(number)}" for number in (1, 2)}
+
+
+def test_the_first_new_session_of_a_profile_opens_and_the_rest_of_the_run_defers_in_it(h):
+    h.add_repo(prs=[asks(1), asks(2)])
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-1", "pr-gadgets-1"]
+    assert h.lines_with("defer") == [
+        f"defer {pr_url(WIDGETS, 2)}: profile work busy with pr-widgets-1",
+        "defer acme/revs: profile work busy with pr-widgets-1",
+    ]
+    assert set(h.snapshot()) == {pr_url(WIDGETS, 1), pr_url("acme/gadgets", 1)}
+
+
+def test_a_failed_add_keeps_its_profile_busy_for_the_rest_of_the_run_before_the_launch_cap_is_looked_at(h):
+    h.extra["launch_cap"] = 1
+    h.add_repo(prs=[asks(1), asks(2)])
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
+    h.fake.add_rc = 1
+    assert h.run() == 1, h.out
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert h.lines_with("defer") == [
+        f"defer {pr_url(WIDGETS, 2)}: profile work busy with pr-widgets-1",
+        "defer acme/revs: profile work busy with pr-widgets-1",
+    ]
+    assert h.snapshot() == {}
+
+
+def test_a_kickoff_file_that_cannot_be_written_before_the_add_leaves_the_profile_free(h):
+    h.add_repo(prs=[asks(1), asks(2)])
+    (h.kickoffs / "pr-acme--widgets-1.md").mkdir(parents=True)
+    assert h.run() == 1, h.out
+    assert len(h.failure_lines(pr_url(WIDGETS, 1))) == 1, h.out
+    assert titles(h.adds()) == ["pr-widgets-2"]
+    assert h.lines_with("defer") == []
+    assert set(h.snapshot()) == {pr_url(WIDGETS, 2)}
+
+
+def test_a_pr_with_a_live_session_still_gets_its_feedback_while_its_profile_is_busy(h):
+    url = lambda number: pr_url(WIDGETS, number)
+    path = h.add_repo(prs=[comment_on(1), comment_on(2), comment_on(3)])
+    existing = h.worktree_with(path, "feat/pr-2")
+    h.fake.sessions["work"] = [pr_session(h, "s-1", 1), session("s-path", "other", path=existing)]
+    assert h.run() == 0, h.out
+    assert h.adds() == []
+    assert [send[4] for send in h.sends()] == ["s-1", "s-path"]
+    assert h.lines_with("defer") == [f"defer {url(3)}: profile work busy with pr-widgets-1"]
+    assert h.snapshot()[url(1)] == ["c-1"]
+    assert h.snapshot()[url(2)] == ["c-2"]
+    assert url(3) not in h.snapshot()
+
+
+NOT_BUSY_CASES = [
+    ("inbox session", lambda: inbox_session("s-x", "work")),
+    ("per profile inbox session", lambda: inbox_session("s-x", "work", "pr-sweep-work")),
+    ("the user's own session", lambda: session("s-x", "my-notes", path="/home/me/notes")),
+    ("pr title without digits", lambda: session("s-x", "pr-widgets-draft")),
+    ("pr title with a letter after the digits", lambda: session("s-x", "pr-widgets-12a")),
+    ("pr title with an empty number", lambda: session("s-x", "pr-widgets-")),
+    ("pr title with non ascii digits", lambda: session("s-x", "pr-widgets-\u0661")),
+    ("pr session of another profile", lambda: session("s-x", "pr-widgets-9", profile="other")),
+    ("review session of another profile", lambda: session("s-x", "review-widgets", profile="other")),
+    ("pr session of a repo on another profile", lambda: session("s-x", "pr-gadgets-9")),
+    ("review session of a repo on another profile", lambda: session("s-x", "review-gadgets")),
+    ("trashed pr session", lambda: session("s-x", "pr-widgets-9", "trashed")),
+    ("archived review session", lambda: session("s-x", "review-widgets", "archived")),
+]
+
+
+@pytest.mark.parametrize("make", [case[1] for case in NOT_BUSY_CASES], ids=[case[0] for case in NOT_BUSY_CASES])
+def test_sessions_that_pr_sweep_did_not_open_in_the_profile_or_that_are_not_live_leave_it_free(h, make):
+    h.add_repo(prs=[comment_on(1)])
+    h.add_repo("acme/gadgets", profile="other", prs=[])
+    h.fake.sessions["work"] = [make()]
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert h.lines_with("defer") == []
+
+
+def test_a_dry_run_would_open_only_the_first_session_of_a_profile_and_defers_the_rest(h):
+    h.extra["launch_cap"] = 1
+    h.add_repo(prs=[asks(1), asks(2)])
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
+    h.add_repo("acme/revs", profile="reviews", review_only=True, review_prs=[review_node(1)])
+    h.add_repo("acme/more", profile="reviews", review_only=True, review_prs=[review_node(1, "acme/more")])
+    h.add_repo("acme/last", profile="work", review_only=True, review_prs=[review_node(1, "acme/last")])
+    assert h.run(dry=True) == 0, h.out
+    assert h.lines_with("would") == [
+        "would open session pr-widgets-1 in profile work",
+        "would open session pr-gadgets-1 in profile other",
+        "would open session review-revs in profile reviews",
+    ]
+    assert h.lines_with("defer") == [
+        f"defer {pr_url(WIDGETS, 2)}: profile work busy with pr-widgets-1",
+        "defer acme/more: profile reviews busy with review-revs",
+        "defer acme/last: profile work busy with pr-widgets-1",
+    ]
+    assert h.all_launches() == []
+    assert h.git_commands("worktree", "add") == []
+    assert not h.state.exists()
+
+
+def test_an_empty_aoe_list_answer_leaves_the_profile_free(h):
+    h.add_repo(prs=[asks(1)])
+    h.fake.list_result = (0, "[]", "")
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert h.lines_with("defer") == []
+    assert set(h.snapshot()) == {pr_url(WIDGETS, 1)}
+
+
+@pytest.mark.parametrize("kind", ["receive", "review"])
+def test_a_busy_check_that_fails_opens_nothing_and_fails_only_that_pr_or_repo(h, kind):
+    if kind == "receive":
+        h.add_repo(prs=[asks(1)])
+        h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
+        broken, fine, kept = pr_url(WIDGETS, 1), "pr-gadgets-1", pr_url("acme/gadgets", 1)
+        failed = f"{broken} aoe-boom"
+    else:
+        h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
+        h.add_repo("acme/more", profile="other", review_only=True, review_prs=[review_node(1, "acme/more")])
+        fine, kept = "review-more", f"review:{pr_url('acme/more', 1)}"
+        failed = "acme/revs aoe-boom"
+    h.fake.list_script = [(0, "[]", ""), (1, "", "aoe-boom")]
+    assert h.run() == 1, h.out
+    assert h.lines_with("aoe-boom") == [failed]
+    assert titles(h.adds()) == [fine]
+    assert set(h.snapshot()) == {kept}
 
 
 def test_a_message_that_starts_with_a_dash_is_passed_after_a_double_dash(h):
