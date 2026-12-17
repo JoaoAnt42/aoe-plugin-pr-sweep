@@ -2,7 +2,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from pr_sweep.models import Item, Note, Pr, Review
+from pr_sweep.config import Config
+from pr_sweep.models import Item, Note, Pr, Review, Thread
+from pr_sweep.providers import is_bot, thread_of
 from pr_sweep.routing import URL_PREFIXES, feedback, review_due, route
 
 ME = "me-dev"
@@ -11,11 +13,20 @@ PUSHED = datetime(2026, 12, 1, 10, 0, tzinfo=UTC)
 AFTER = PUSHED + timedelta(hours=1)
 BEFORE = PUSHED - timedelta(hours=1)
 IGNORE = ["*[bot]", "otter-*"]
+DEFAULT_IGNORE = Config().ignore_logins
 CI_ROUNDS = 3
 
 
 def note(note_id, author="rev-a", *, kind="comment", state="COMMENTED", body="please fix", at=AFTER):
     return Note(note_id, kind, author, state, body, at, person=True)
+
+
+def person_thread(thread_id="t1", author="alice"):
+    return Thread(thread_id, author, True, thread_id)
+
+
+def bot_thread(thread_id="t1", author="coderabbitai"):
+    return Thread(thread_id, author, False, thread_id)
 
 
 def make_pr(**changes):
@@ -43,7 +54,7 @@ def item_ids(pr):
 @pytest.mark.parametrize(
     ("changes", "expected"),
     [
-        ({"threads": ["t1", "t2"]}, {"t1", "t2"}),
+        ({"threads": [person_thread("t1"), bot_thread("t2")]}, {"t1", "t2"}),
         (
             {"decision": "CHANGES_REQUESTED", "notes": [note("r-cr", state="CHANGES_REQUESTED", at=BEFORE)]},
             {"r-cr"},
@@ -131,12 +142,19 @@ def test_other_new_items_go_to_receive_without_the_capped_ci():
         ({"rollup": None}, False, [], "checks none"),
         ({"mergeable": "UNKNOWN"}, False, [], "mergeability unknown"),
         ({"mergeable": "CONFLICTING"}, False, [], "not mergeable (CONFLICTING)"),
-        ({"threads": ["t1"]}, False, [], "unresolved threads"),
+        ({"threads": [person_thread()]}, False, [], "unresolved threads"),
+        ({"threads": [bot_thread(), person_thread("t2")]}, False, [], "unresolved threads"),
         ({}, False, ["rev-a", "rev-b"], "comments since last push (by rev-a, rev-b)"),
-        ({"decision": None, "rollup": None, "threads": ["t1"]}, False, ["rev-a"], "not approved (no review)"),
-        ({"rollup": "PENDING", "mergeable": "CONFLICTING", "threads": ["t1"]}, False, [], "checks pending"),
-        ({"mergeable": "CONFLICTING", "threads": ["t1"]}, False, ["rev-a"], "not mergeable (CONFLICTING)"),
-        ({"threads": ["t1"]}, False, ["rev-a"], "unresolved threads"),
+        (
+            {"decision": None, "rollup": None, "threads": [person_thread()]},
+            False,
+            ["rev-a"],
+            "not approved (no review)",
+        ),
+        ({"rollup": "PENDING", "mergeable": "CONFLICTING", "threads": [person_thread()]}, False, [], "checks pending"),
+        ({"mergeable": "CONFLICTING", "threads": [person_thread()]}, False, ["rev-a"], "not mergeable (CONFLICTING)"),
+        ({"threads": [person_thread()]}, False, ["rev-a"], "unresolved threads"),
+        ({"threads": [bot_thread()]}, False, ["rev-a"], "comments since last push (by rev-a)"),
     ],
 )
 def test_a_pr_with_nothing_new_waits_with_the_first_failing_reason(changes, was_ready, commenters, reason):
@@ -200,3 +218,76 @@ def test_a_review_is_not_held_unless_said_so():
 def test_the_review_held_key_is_pruned_with_the_other_review_keys():
     assert "review-held:" in URL_PREFIXES
     assert {"review:", "review-wait:"} <= set(URL_PREFIXES)
+
+
+@pytest.mark.parametrize(
+    ("comments", "blocking", "item_id"),
+    [
+        (["alice"], True, "t1"),
+        (["alice", "renovate[bot]"], True, "t1"),
+        (["alice", "Me-Dev"], True, "t1"),
+        (["renovate[bot]"], False, "t1"),
+        (["renovate[bot]", "ME-DEV"], False, "t1"),
+        (["renovate[bot]", "otter-review", "me-dev"], False, "t1"),
+        (["renovate[bot]", "alice"], True, "t1:person"),
+        (["renovate[bot]", "Me-Dev", "alice"], True, "t1:person"),
+        ([], True, "t1"),
+    ],
+)
+def test_a_thread_blocks_unless_a_bot_opened_it_and_only_bots_and_i_replied(comments, blocking, item_id):
+    authors = [(login, is_bot(login, IGNORE)) for login in comments]
+
+    found = thread_of("t1", authors, ME)
+
+    assert found == Thread("t1", comments[0] if comments else "ghost", blocking, item_id)
+
+
+def test_the_default_ignore_logins_treat_a_person_as_a_person_and_a_bot_suffix_as_a_bot():
+    authors = [(login, is_bot(login, DEFAULT_IGNORE)) for login in ("alice", "renovate[bot]")]
+
+    assert thread_of("t1", authors, ME) == Thread("t1", "alice", True, "t1")
+    assert thread_of("t2", authors[::-1], ME) == Thread("t2", "renovate[bot]", True, "t2:person")
+
+
+def test_a_bot_thread_a_person_replies_to_is_sent_again_under_a_new_item_id_and_blocks():
+    asked = thread_of("t1", [("coderabbitai", True), ("alice", False)], ME)
+    pr = make_pr(threads=[asked])
+    items, _ = feedback(pr, ME, IGNORE)
+
+    kind, new = route(pr, items, ["t1"], [], False, CI_ROUNDS)
+
+    assert (kind, new) == (
+        "receive",
+        [Item("t1:person", "unresolved review thread by coderabbitai (bot, a person replied)")],
+    )
+    assert route(pr, items, ["t1", "t1:person"], [], False, CI_ROUNDS) == ("wait", "unresolved threads")
+
+
+def test_thread_items_name_the_author_and_mark_bot_threads():
+    pr = make_pr(threads=[person_thread("t1", "alice"), bot_thread("t2", "coderabbitai")])
+
+    items, commenters = feedback(pr, ME, IGNORE)
+
+    assert items == [
+        Item("t1", "unresolved review thread by alice"),
+        Item("t2", "unresolved review thread by coderabbitai (bot)"),
+    ]
+    assert commenters == []
+
+
+def test_a_pr_whose_only_unresolved_threads_are_bot_threads_is_ready_once_they_are_sent():
+    pr = make_pr(threads=[bot_thread("t1"), bot_thread("t2", "otter-review")])
+    items, _ = feedback(pr, ME, IGNORE)
+
+    assert route(pr, items, [], [], False, CI_ROUNDS)[0] == "receive"
+    assert route(pr, items, ["t1", "t2"], [], False, CI_ROUNDS) == ("ready", None)
+
+
+def test_top_level_comments_by_a_bot_account_are_still_items_unless_the_login_is_ignored():
+    app = Note("c-app", "comment", "coderabbitai", "", "summary of the changes", AFTER, person=False)
+    listed = Note("c-listed", "comment", "otter-review", "", "synced", AFTER, person=False)
+
+    items, commenters = feedback(make_pr(notes=[app, listed, note("c-person", "alice")]), ME, IGNORE)
+
+    assert [item.id for item in items] == ["c-app", "c-person"]
+    assert commenters == ["alice"]

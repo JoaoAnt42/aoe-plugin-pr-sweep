@@ -301,7 +301,7 @@ def test_new_feedback_opens_a_session_and_records_ids_after_launch(h):
     text = h.fake.kickoffs["pr-widgets-7"]
     assert url in text
     assert f"Work through the feedback on {url} ({WIDGETS})." in text
-    assert "- t1: unresolved review thread" in text.splitlines()
+    assert "- t1: unresolved review thread by rev-a" in text.splitlines()
     assert any("please fix the label" in line for line in text.splitlines())
     assert h.fake.state_at_launch[0] is None
     assert set(h.snapshot()[url]) == {"t1", "c1"}
@@ -311,6 +311,33 @@ def test_new_feedback_opens_a_session_and_records_ids_after_launch(h):
     assert capture[:3] == ["aoe", "session", "capture"]
     assert "--strip-ansi" in capture and option(capture, "-n") == "200"
     assert calls.index(capture) > listed
+
+
+def test_a_bot_thread_is_sent_once_and_the_next_run_lists_the_approved_green_pr_as_ready(h):
+    h.add_repo(prs=[ready_pr(1, threads=[("t-cr", False, [Bot("coderabbitai")])])])
+    url = pr_url(WIDGETS, 1)
+    with_inbox(h)
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert "- t-cr: unresolved review thread by coderabbitai (bot)" in h.fake.kickoffs["pr-widgets-1"].splitlines()
+    assert h.snapshot()[url] == ["t-cr"]
+    assert h.fake.lookups == [(["t-cr"], mock.ANY)]
+    assert h.run() == 0, h.out
+    assert h.route_lines(url)[-1] == f"{url} ready"
+    assert len(h.adds()) == 1
+    assert url + " " in h.inbox()
+
+
+def test_a_failed_thread_lookup_keeps_that_prs_state_entry(h):
+    broken = ready_pr(1, threads=[("t-bad", False, [Bot("coderabbitai")])])
+    broken["_lookup_body"] = {"errors": [{"message": "rate limited"}]}
+    h.add_repo(prs=[broken, ready_pr(2, threads=[("t-ok", False)])])
+    url = pr_url(WIDGETS, 1)
+    h.write_state({url: ["t-bad", "c-old"]})
+    assert h.run() == 1, h.out
+    assert len(h.failure_lines(url)) == 1, h.out
+    assert h.snapshot()[url] == ["t-bad", "c-old"]
+    assert titles(h.adds()) == ["pr-widgets-2"]
 
 
 @pytest.mark.parametrize("mode", ["add", "send"])
@@ -666,6 +693,14 @@ def in_first(kind, change):
     return on_node(lambda node: change(node[kind]["nodes"][0]))
 
 
+def in_lookup(change):
+    return in_first("reviewThreads", lambda thread: change(thread["_lookup"]))
+
+
+def first_lookup_author(change):
+    return in_lookup(lambda lookup: change(lookup["comments"]["nodes"][0]["author"]))
+
+
 def draft_with(change):
     def apply(node):
         node["isDraft"] = True
@@ -722,6 +757,23 @@ GITHUB_ONE_PR = {
     ),
     "thread id null": in_first("reviewThreads", lambda t: t.update(id=None)),
     "thread id not a string": in_first("reviewThreads", lambda t: t.update(id=5)),
+    "thread lookup not json": set_to("_lookup_body", "<html>502 bad gateway</html>"),
+    "thread lookup errors body": set_to("_lookup_body", {"errors": [{"message": "rate limited"}]}),
+    "thread lookup without data.nodes": set_to("_lookup_body", {"data": {}}),
+    "thread lookup nodes is an object": set_to("_lookup_body", {"data": {"nodes": {}}}),
+    "thread with more than 100 comments": in_lookup(
+        lambda lookup: lookup["comments"]["pageInfo"].update(hasNextPage=True)
+    ),
+    "thread comments not an object": in_lookup(lambda lookup: lookup.update(comments="none")),
+    "thread comments without nodes": in_lookup(lambda lookup: lookup["comments"].pop("nodes")),
+    "thread author login not a string": first_lookup_author(lambda author: author.update(login=5)),
+    "thread author __typename not a string": first_lookup_author(lambda author: author.update(__typename=None)),
+    "thread author not an object": in_lookup(lambda lookup: lookup["comments"]["nodes"][0].update(author="rev-a")),
+    "later thread author login not a string": in_lookup(
+        lambda lookup: lookup["comments"]["nodes"].append({"author": {"login": 5, "__typename": "User"}})
+    ),
+    "thread deleted before its lookup": in_first("reviewThreads", lambda thread: thread.update(_lookup=None)),
+    "thread lookup with fewer nodes than ids": set_to("_lookup_body", {"data": {"nodes": []}}),
 }
 GITHUB_DRAFTS = {
     "draft with more pages of comments": draft_with(lambda n: n["comments"]["pageInfo"].update(hasPreviousPage=True)),
@@ -1504,11 +1556,10 @@ def test_ado_receive_items_and_the_ready_rule(h):
         210: "wait: not approved (no review)",
         211: "wait: mergeability unknown",
         212: "wait: unresolved threads",
-        213: "wait: unresolved threads",
         215: "wait: not approved (no review)",
     }
     assert h.run(dry=True) == 0, h.out
-    for number in (201, 202, 203, 204):
+    for number in (201, 202, 203, 204, 213):
         lines = h.route_lines(shop_url(number))
         assert len(lines) == 1, h.out
         assert lines[0].split(" ", 1)[1].startswith("receive"), lines
@@ -1520,15 +1571,28 @@ def test_ado_receive_items_and_the_ready_rule(h):
     assert h.run() == 0, h.out
     reviewer_b = REV_B["uniqueName"]
     assert h.snapshot() == {
-        shop_url(201): ["thread:1:11", "thread:2:22", "thread:8:82"],
+        shop_url(201): ["thread:1:11", "thread:2:22", "thread:7:71", "thread:8:82", "thread:9:91"],
         shop_url(202): [f"vote:{reviewer_b}:-5"],
         shop_url(203): [f"vote:{reviewer_b}:-10"],
         shop_url(204): [f"ci:{ado_sha(204)}"],
+        shop_url(213): ["thread:1:131"],
         "ready:work": sorted(shop_url(number) for number in (205, 206, 207, 214)),
     }
     assert h.run() == 0, h.out
     assert h.route_lines(shop_url(202)) == [f"{shop_url(202)} wait: not approved (CHANGES_REQUESTED)"]
     assert h.route_lines(shop_url(204)) == [f"{shop_url(204)} wait: checks failure"]
+
+
+def test_an_ado_bot_thread_is_sent_once_and_a_bot_reply_does_not_send_it_again(h):
+    url = shop_url(401)
+    h.add_shop(prs=[ado_ready(401)])
+    h.fake.az_threads[401] = threads_answer(thread(1, [comment(11, person("ci-bot"))]))
+    assert h.run() == 0, h.out
+    assert h.snapshot()[url] == ["thread:1"]
+    h.fake.az_threads[401] = threads_answer(thread(1, [comment(11, person("ci-bot")), comment(12, person("linkbot"))]))
+    assert h.run() == 0, h.out
+    assert h.route_lines(url)[-1] == f"{url} ready"
+    assert len(h.adds()) == 1
 
 
 @pytest.mark.parametrize("status", ["failure", "rejectedByPolicy"])
@@ -2170,7 +2234,7 @@ def test_lines_that_could_not_be_delivered_stay_queued_for_the_next_run(h):
     h.fake.fail_ids = {"s-inbox"}
     assert h.run() == 1, h.out
     assert [send[4] for send in h.sends()] == ["s-1"]
-    assert h.snapshot()["lines:work"] == [f"{pr_url(WIDGETS, 1)}: unresolved review thread"]
+    assert h.snapshot()["lines:work"] == [f"{pr_url(WIDGETS, 1)}: unresolved review thread by rev-a"]
     h.fake.send_rc = 0
     h.fake.search[WIDGETS] = search_answer([asks(1), ready_pr(2)])
     assert h.run() == 0, h.out
@@ -2251,7 +2315,7 @@ def test_the_receive_prompt_replaces_url_repo_and_items_and_keeps_other_text_as_
     assert h.run() == 0, h.out
     text = h.fake.kickoffs["pr-widgets-7"]
     assert f"Fix {pr_url(WIDGETS, 7)} in {WIDGETS} now. Keep {{other}} and $HOME as typed." in text.splitlines()
-    assert "- t1: unresolved review thread" in text.splitlines()
+    assert "- t1: unresolved review thread by rev-a" in text.splitlines()
     assert any(line.startswith("- c1: ") and "rename it" in line for line in text.splitlines())
     assert text.rstrip().endswith("Done.")
     assert "{url}" not in text and "{repo}" not in text and "{items}" not in text
@@ -2264,7 +2328,7 @@ def test_the_receive_prompt_goes_to_a_live_session_the_same_way(h):
     assert h.run() == 0, h.out
     assert len(h.sends()) == 1
     assert h.sends()[0][-1].splitlines()[0] == f"Fix {pr_url(WIDGETS, 7)} in {WIDGETS}."
-    assert "- t1: unresolved review thread" in h.sends()[0][-1].splitlines()
+    assert "- t1: unresolved review thread by rev-a" in h.sends()[0][-1].splitlines()
 
 
 def test_the_review_prompt_replaces_url_and_repo_once_per_due_pr_and_keeps_other_text_as_typed(h):

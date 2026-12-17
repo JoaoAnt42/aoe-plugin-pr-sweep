@@ -5,6 +5,7 @@ from subprocess import CompletedProcess
 from typing import Any, TypeVar
 
 from pr_sweep.errors import Failed
+from pr_sweep.models import Thread
 
 SHAPE_ERRORS = (LookupError, TypeError, ValueError, AttributeError)
 SUMMARY_WIDTH = 100
@@ -40,6 +41,13 @@ def typed(node: Any, kind: type[T], *keys: str) -> T:
 
 def is_bot(login: str, patterns: list[str]) -> bool:
     return any(fnmatchcase(login.lower(), pattern.lower().replace("[", "[[]")) for pattern in patterns)
+
+
+def thread_of(thread_id: str, authors: list[tuple[str, bool]], account: str) -> Thread:
+    author, opened_by_bot = authors[0] if authors else ("ghost", False)
+    blocking = not opened_by_bot or any(not bot and login.lower() != account.lower() for login, bot in authors[1:])
+    item_id = f"{thread_id}:person" if opened_by_bot and blocking else thread_id
+    return Thread(thread_id, author, blocking, item_id)
 
 
 def parse_json(text: str) -> Any:
