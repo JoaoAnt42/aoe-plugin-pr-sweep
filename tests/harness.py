@@ -73,6 +73,22 @@ def author_of(login):
     return {"login": str(login), "__typename": "Bot" if isinstance(login, Bot) else "User"}
 
 
+def thread_lookup(authors):
+    if authors is None:
+        return None
+    return {
+        "comments": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [{"author": author_of(author)} for author in authors],
+        }
+    }
+
+
+def thread_entry(thread):
+    thread_id, resolved, *rest = thread
+    return {"id": thread_id, "isResolved": resolved, "_lookup": thread_lookup(rest[0] if rest else ["rev-a"])}
+
+
 def pr_node(
     number,
     repo=WIDGETS,
@@ -112,7 +128,7 @@ def pr_node(
         },
         "reviewThreads": {
             "pageInfo": {"hasNextPage": False},
-            "nodes": [{"id": i, "isResolved": r} for i, r in threads],
+            "nodes": [thread_entry(thread) for thread in threads],
         },
         "comments": {
             "pageInfo": {"hasPreviousPage": False},
@@ -304,6 +320,7 @@ class Fake:
         self.review_search = {}
         self.review_graphql = []
         self.graphql = []
+        self.lookups = []
         self.sessions = {}
         self.worktrees = {}
         self.add_rc = 0
@@ -355,6 +372,8 @@ class Fake:
             return done(0, token + "\n") if token else done(1, "", "no token for " + cmd[4])
         if cmd[:3] == [GH, "api", "graphql"]:
             joined = " ".join(cmd)
+            if "nodes(ids" in joined:
+                return self.thread_lookup(joined, env)
             asked = re.search(r"repo:([^\s\"\\]+) is:pr is:open -author:([^\s\"\\]+)", joined)
             if asked:
                 self.review_graphql.append((asked.group(1), asked.group(2), env))
@@ -383,6 +402,34 @@ class Fake:
             return self.git(cmd, env)
         self.unexpected.append(cmd)
         return done(127, "", "unexpected command")
+
+    def thread_lookup(self, joined, env):
+        known, bodies = {}, {}
+        for answer in self.search.values():
+            data = answer.get("data") if isinstance(answer, dict) else None
+            found = data.get("search") if isinstance(data, dict) else None
+            for node in found.get("nodes", []) if isinstance(found, dict) else []:
+                for entry in node.get("reviewThreads", {}).get("nodes", []):
+                    if isinstance(entry["id"], str):
+                        known[entry["id"]] = entry["_lookup"]
+                        if "_lookup_body" in node:
+                            bodies[entry["id"]] = node["_lookup_body"]
+        asked = sorted(
+            (match.start(), thread_id)
+            for thread_id in known
+            for match in re.finditer(rf"(?<![\w:-]){re.escape(thread_id)}(?![\w:-])", joined)
+        )
+        ids = list(dict.fromkeys(thread_id for _, thread_id in asked))
+        self.lookups.append((ids, env))
+        for thread_id in ids:
+            if thread_id in bodies:
+                body = bodies[thread_id]
+                return done(0, body if isinstance(body, str) else json.dumps(body))
+        nodes = [None if known[i] is None else {"id": i, **known[i]} for i in ids]
+        missing = [{"type": "NOT_FOUND", "path": ["nodes", at]} for at, node in enumerate(nodes) if node is None]
+        if missing:
+            return done(1, json.dumps({"data": {"nodes": nodes}, "errors": missing}), "gh: Could not resolve to a node")
+        return done(0, json.dumps({"data": {"nodes": nodes}}))
 
     def add(self, cmd):
         path, profile, title, prompt = cmd[2], option(cmd, "-p"), option(cmd, "--title"), option(cmd, "--prompt")

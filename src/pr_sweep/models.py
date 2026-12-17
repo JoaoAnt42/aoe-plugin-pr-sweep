@@ -17,6 +17,13 @@ class Item(NamedTuple):
     text: str
 
 
+class Thread(NamedTuple):
+    id: str
+    author: str
+    blocking: bool
+    item_id: str
+
+
 class Pr(NamedTuple):
     url: str
     number: int
@@ -24,7 +31,7 @@ class Pr(NamedTuple):
     sha: str
     branch: str
     committed: datetime
-    threads: list[str]
+    threads: list[Thread]
     notes: list[Note]
     rollup: str | None
     title: str
