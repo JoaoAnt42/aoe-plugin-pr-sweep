@@ -356,7 +356,7 @@ class Fake:
         self.captures.append(cmd)
         shown = self.capture_text
         if shown is None:
-            created = [s for s in self.sessions.get("created", []) if s["id"] == cmd[3]]
+            created = [s for s in self.sessions.get("created", []) if s["id"] == cmd[5]]
             logged = [launch for launch in self.launch_log if created and launch.title == created[0]["title"]]
             shown = f"Read {logged[-1].kickoff} and execute it" if logged else ""
         return done(0, shown)
