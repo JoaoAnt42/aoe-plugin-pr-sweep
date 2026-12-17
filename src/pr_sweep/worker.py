@@ -15,11 +15,15 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, TextIO
 
 from pr_sweep import config, sweep
+from pr_sweep.errors import NoHostReply
 from pr_sweep.rpc import MethodNotFoundError, error_response, result_response
 from pr_sweep.scheduler import SCHEDULER_METHODS, Scheduler
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 RUNTIME = "python"
 HOST_RPC_TIMEOUT = 10.0
@@ -39,8 +43,8 @@ SETTING_KEYS = (
 )
 
 _EOF = object()
+_WAKE = object()
 _outbound_ids = itertools.count(1_000_000)
-_stdout_lock = threading.Lock()
 
 
 def handle(method: str, _params: dict[str, Any]) -> dict[str, Any]:
@@ -64,35 +68,49 @@ def process_request(request: dict[str, Any]) -> dict[str, Any] | None:
     return result_response(msg_id, result)
 
 
-def process_line(line: str) -> dict[str, Any] | None:
-    try:
-        request = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(request, dict):
-        return None  # not a JSON-RPC object: ignore
-    return process_request(request)
-
-
-def send(message: dict[str, Any]) -> None:
-    with _stdout_lock:
-        sys.stdout.write(json.dumps(message) + "\n")
-        sys.stdout.flush()
-
-
 def state_dir() -> Path:
     base = os.environ.get("XDG_STATE_HOME")
     return (Path(base) if base else Path.home() / ".local" / "state") / "aoe-pr-sweep"
 
 
 class Runtime:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        stdin: TextIO | None = None,
+        stdout: TextIO | None = None,
+        run_once: Callable[[config.Config, Path, Callable[[], bool]], sweep.RunResult] = sweep.run_once,
+        state: Path | None = None,
+        clock: Callable[[], datetime] = datetime.now,
+    ) -> None:
+        self.stdin = stdin or sys.stdin
+        self.stdout = stdout or sys.stdout
+        self.rpc_timeout = HOST_RPC_TIMEOUT
         self.inbox: queue.Queue[Any] = queue.Queue()
-        self.stopped = False
-        self.scheduler = Scheduler(self.call_host, sweep.run_once, self.load_config, datetime.now, state_dir())
+        self.stopped = threading.Event()
+        self._waiting: dict[int, queue.Queue[dict[str, Any] | None]] = {}
+        self._waiting_lock = threading.Lock()
+        self._stdout_lock = threading.Lock()
+        self._run_thread: threading.Thread | None = None
+        self.scheduler = Scheduler(
+            self.call_host,
+            run_once,
+            self.load_config,
+            clock,
+            state or state_dir(),
+            stop=self.stopped.is_set,
+            spawn=self._spawn,
+        )
+
+    def send(self, message: dict[str, Any]) -> None:
+        with self._stdout_lock:
+            try:
+                self.stdout.write(json.dumps(message) + "\n")
+                self.stdout.flush()
+            except (OSError, ValueError):
+                self.stopped.set()
 
     def read_stdin(self) -> None:
-        for raw in sys.stdin:
+        for raw in self.stdin:
             line = raw.strip()
             if not line:
                 continue
@@ -100,51 +118,77 @@ class Runtime:
                 message = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(message, dict):
+            if not isinstance(message, dict):
+                continue
+            if "method" in message:
                 self.inbox.put(message)
+            else:
+                self._deliver(message)
+        self.stopped.set()
+        with self._waiting_lock:
+            for slot in self._waiting.values():
+                slot.put(None)
         self.inbox.put(_EOF)
 
-    def call_host(self, method: str, params: dict[str, Any], timeout: float = HOST_RPC_TIMEOUT) -> Any:
+    def _deliver(self, reply: dict[str, Any]) -> None:
+        reply_id = reply.get("id")
+        with self._waiting_lock:
+            slot = self._waiting.get(reply_id) if isinstance(reply_id, int) else None
+        if slot is not None:
+            slot.put(reply)
+
+    def _request(self, method: str, params: dict[str, Any]) -> dict[str, Any] | None:
         req_id = next(_outbound_ids)
-        send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+        slot: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        with self._waiting_lock:
+            if self.stopped.is_set():
                 return None
-            try:
-                item = self.inbox.get(timeout=remaining)
-            except queue.Empty:
-                return None
-            if item is _EOF:
-                self.stopped = True
-                self.inbox.put(_EOF)
-                return None
-            if item.get("id") == req_id and "method" not in item:
-                return item.get("result")
-            self.handle_inbound(item)
+            self._waiting[req_id] = slot
+        try:
+            self.send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            return slot.get(timeout=self.rpc_timeout)
+        except queue.Empty:
+            return None
+        finally:
+            with self._waiting_lock:
+                self._waiting.pop(req_id, None)
+
+    def call_host(self, method: str, params: dict[str, Any]) -> Any:
+        reply = self._request(method, params)
+        return reply.get("result") if reply else None
 
     def handle_inbound(self, message: dict[str, Any]) -> None:
-        if "method" not in message:
-            return
         handler = self.scheduler.handle if message["method"] in SCHEDULER_METHODS else process_request
         reply = handler(message)
         if reply is not None:
-            send(reply)
+            self.send(reply)
 
     def load_config(self) -> config.Config:
         settings: dict[str, Any] = {}
         for key in SETTING_KEYS:
-            result = self.call_host("config.get", {"key": key})
+            reply = self._request("config.get", {"key": key})
+            if reply is None:
+                raise NoHostReply(f"no reply to config.get {key}")
+            result = reply.get("result")
             if isinstance(result, dict) and result.get("value") is not None:
                 settings[key] = result["value"]
         return config.load(settings)
+
+    def _spawn(self, job: Callable[[], None]) -> None:
+        def body() -> None:
+            try:
+                job()
+            finally:
+                self.inbox.put(_WAKE)
+
+        self._run_thread = threading.Thread(target=body, name="pr-sweep-run")
+        self._run_thread.start()
 
     def run(self) -> None:
         threading.Thread(target=self.read_stdin, daemon=True).start()
         started = False
         grace_ends = time.monotonic() + STARTUP_GRACE
-        while not self.stopped:
+        while True:
             wait = self.scheduler.seconds_until_next() if started else max(0.0, grace_ends - time.monotonic())
             try:
                 item = self.inbox.get(timeout=wait)
@@ -152,6 +196,8 @@ class Runtime:
                 item = None
             if item is _EOF:
                 break
+            if item is _WAKE:
+                item = None
             if not started and (item is None or item.get("method") in SCHEDULER_METHODS):
                 self.scheduler.start()
                 started = True
@@ -159,6 +205,8 @@ class Runtime:
                 self.handle_inbound(item)
             if started:
                 self.scheduler.tick()
+        if self._run_thread is not None:
+            self._run_thread.join()
 
 
 def main() -> None:

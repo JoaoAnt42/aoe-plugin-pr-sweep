@@ -2,5 +2,5 @@ class Failed(Exception):
     pass
 
 
-class NoRemote(Failed):
+class NoHostReply(Exception):
     pass
