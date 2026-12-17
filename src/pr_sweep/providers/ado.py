@@ -200,8 +200,11 @@ def list_mine(repo: Repo, cfg: Config, user: str) -> tuple[list[Pr], list[str], 
 
 def waits_on_author(repo: Repo, user: str, number: int) -> bool:
     for thread in ado_open_threads(repo, number):
-        comments = [item for item in typed(thread, list, "comments") if item.get("commentType") != "system"]
-        if comments and all(
+        every = typed(thread, list, "comments")
+        if not every or every[0].get("commentType") == "system":
+            continue
+        comments = [item for item in every if item.get("commentType") != "system"]
+        if all(
             ((item.get("author") or {}).get("uniqueName") or "").lower() == user.lower()
             for item in (comments[0], comments[-1])
         ):

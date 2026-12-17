@@ -319,8 +319,9 @@ def test_list_others_holds_a_pr_only_while_a_thread_i_started_waits_on_the_autho
         9: [thread(1, [comment(11, {}), comment(12, person(USER))])],
         10: [thread(1, [comment(11, person(USER))]), thread(2, [comment(21, person(USER)), comment(22, author)])],
         11: [],
+        12: [thread(1, [comment(11, author, "system"), comment(12, author, "system")])],
     }
-    held = {1, 2, 5, 6, 10}
+    held = {1, 2, 6, 10}
     az.review_prs = [ado_review(number) for number in threads]
     for number, answer in threads.items():
         az.threads[number] = threads_answer(*answer)

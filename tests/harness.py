@@ -325,6 +325,7 @@ class Fake:
         self.search = {}
         self.review_search = {}
         self.review_graphql = []
+        self.thread_graphql = []
         self.graphql = []
         self.sessions = {}
         self.worktrees = {}
@@ -375,6 +376,8 @@ class Fake:
         if cmd[:4] == [GH, "auth", "token", "-u"] and len(cmd) == 5:
             token = self.tokens.get(cmd[4])
             return done(0, token + "\n") if token else done(1, "", "no token for " + cmd[4])
+        if cmd[:3] == [GH, "api", "graphql"] and "-F" in cmd:
+            return self.threads(cmd)
         if cmd[:3] == [GH, "api", "graphql"]:
             joined = " ".join(cmd)
             asked = re.search(r"repo:([^\s\"\\]+) is:pr is:open -author:([^\s\"\\]+)", joined)
@@ -405,6 +408,15 @@ class Fake:
             return self.git(cmd, env)
         self.unexpected.append(cmd)
         return done(127, "", "unexpected command")
+
+    def threads(self, cmd):
+        fields = dict(cmd[index + 1].split("=", 1) for index, part in enumerate(cmd) if part in ("-f", "-F"))
+        name, number = f"{fields['owner']}/{fields['name']}", int(fields["number"])
+        self.thread_graphql.append((name, number))
+        answer = self.review_search.get(name, search_answer([]))
+        [node] = [node for node in answer["data"]["search"]["nodes"] if node["number"] == number]
+        found = {key: node[key] for key in ("reviewThreads",) if key in node}
+        return done(0, json.dumps({"data": {"repository": {"pullRequest": found}}}))
 
     def add(self, cmd):
         path, profile, title, prompt = cmd[2], option(cmd, "-p"), option(cmd, "--title"), option(cmd, "--prompt")

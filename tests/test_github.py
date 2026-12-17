@@ -133,6 +133,11 @@ class FakeGh:
             if token:
                 return subprocess.CompletedProcess(cmd, 0, token + "\n", "")
             return subprocess.CompletedProcess(cmd, 1, "", "no token")
+        if cmd[1:3] == ["api", "graphql"] and "-F" in cmd:
+            number = int(cmd[cmd.index("-F") + 1].removeprefix("number="))
+            [node] = [node for node in self.answer["data"]["search"]["nodes"] if node["number"] == number]
+            found = {key: node[key] for key in ("reviewThreads",) if key in node}
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {"repository": {"pullRequest": found}}}), "")
         if cmd[1:3] == ["api", "graphql"]:
             out = self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
             return subprocess.CompletedProcess(cmd, 0, out, "")
@@ -309,8 +314,12 @@ def test_list_others_returns_reviews_with_the_reason_to_skip(gh, repo):
     for number in offered:
         assert by_url[pr_url(WIDGETS, number)].skip is None
         assert by_url[pr_url(WIDGETS, number)].sha == head_of(number)
-    [(cmd, _)] = gh.graphql()
+    [(cmd, _), *thread_calls] = gh.graphql()
     assert f"q=repo:{WIDGETS} is:pr is:open -author:{ACCOUNT}" in cmd
+    assert [call[call.index("-F") + 1] for call, _ in thread_calls] == [
+        f"number={n}" for n in [*reviewed_on_head, *offered]
+    ]
+    assert all(call[-6:-2] == ["-f", "owner=acme", "-f", "name=widgets"] for call, _ in thread_calls)
 
 
 MINE_WAITING = (False, ACCOUNT, ACCOUNT)
@@ -348,13 +357,22 @@ THREAD_CASES = {
         "reviewed by me on this head",
     ),
 }
+HELD_CASES = list(THREAD_CASES)[:4]
 
 
-@pytest.mark.parametrize(("kwargs", "expected"), THREAD_CASES.values(), ids=THREAD_CASES)
-def test_a_review_waits_on_the_author_only_while_a_thread_i_started_has_my_comment_last(gh, repo, kwargs, expected):
+@pytest.mark.parametrize(
+    ("case", "kwargs", "expected"),
+    [(case, kwargs, expected) for case, (kwargs, expected) in THREAD_CASES.items()],
+    ids=THREAD_CASES,
+)
+def test_a_review_waits_on_the_author_only_while_a_thread_i_started_has_my_comment_last(
+    gh, repo, case, kwargs, expected
+):
     gh.answer = search_answer([review_node(1, **kwargs)])
 
     reviews, failures = github.list_others(repo, Config(), TOKEN)
 
     assert failures == []
-    assert [(review.url, review.skip) for review in reviews] == [(pr_url(WIDGETS, 1), expected)]
+    assert [(review.url, review.skip, review.held) for review in reviews] == [
+        (pr_url(WIDGETS, 1), expected, case in HELD_CASES)
+    ]

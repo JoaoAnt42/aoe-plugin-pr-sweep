@@ -2780,11 +2780,16 @@ def test_an_azure_devops_pr_waiting_on_the_author_is_held_until_the_author_answe
     assert h.snapshot() == {f"review-held:{url}": [], "unrelated": ["x"]}
     assert h.run() == 0, h.out
     assert h.all_launches() == []
+    h.fake.az_review_prs[SHOP_REPO] = [ado_review(1, generation=1)]
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} skip: waiting on the author"]
+    assert h.all_launches() == []
+    assert h.snapshot() == {f"review-held:{url}": [], "unrelated": ["x"]}
     h.fake.az_threads[1] = author_answered()
     assert h.run() == 0, h.out
     assert titles(h.adds()) == [f"review-{SHOP_REPO}"]
     assert urls_in(h.fake.kickoffs[f"review-{SHOP_REPO}"]) == [f"Review {url} in {SHOP_NAME}."]
-    assert h.snapshot()[f"review:{url}"] == [ado_sha(1)]
+    assert h.snapshot()[f"review:{url}"] == [ado_sha(1, generation=1)]
     assert f"review-held:{url}" not in h.snapshot()
 
 
