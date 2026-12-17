@@ -1,81 +1,196 @@
 # PR Sweep
 
-Sweeps your PRs on GitHub and Azure DevOps on a schedule and hands the ones that need you to aoe sessions.
+An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plugin that sweeps your open PRs on a schedule and hands the ones that need you to aoe sessions.
 
-An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires)
-plugin. It contributes a `status` command, one setting, and a `pane` UI slot,
-backed by a worker that speaks JSON-RPC 2.0 over newline-delimited JSON on stdio.
+Every run it does this for each repository you list:
 
-## Install into Agent of Empires
+- Finds your open PRs on GitHub and Azure DevOps.
+- Checks each one for unresolved review threads, changes requested, new comments, merge conflicts and red CI.
+- Launches an aoe session for a PR that needs you, or sends a message to its live session.
+- Batches other people's PRs that are due for your review into one review session per repository.
+- Keeps an inbox session, titled `pr-sweep`, with the run's notes and a ready-to-merge list.
 
-```bash
-# from a local checkout
-aoe plugin install ./pr-sweep
+## Requirements
 
-# or from GitHub once published
-aoe plugin install gh:your-org/pr-sweep
-```
+- aoe 1.28 or newer (plugin API 38).
+- Python 3.11. The install step builds a virtualenv with `python3 -m venv`.
+- `gh` logged in for GitHub repositories, `az` logged in (with the `azure-devops` extension) for Azure DevOps ones.
+- `git`, and a local checkout of every repository you list.
 
-The host runs the manifest's `[[runtime.build]]` steps at install time and then
-launches the plugin-relative worker entrypoint under `.aoe-build/`. Manage the
-plugin from the TUI, the web dashboard, or `aoe plugin {enable,disable,update}`.
-
-## Layout
-
-```
-aoe-plugin.toml        the manifest (commands, settings, ui slots, runtime)
-pyproject.toml         build + dev tooling (hatchling, ruff, mypy, pytest)
-src/pr_sweep/
-  worker.py            the JSON-RPC worker loop
-  rpc.py               response builders
-tests/                 worker-contract and framing tests
-```
-
-## Develop
-
-This plugin uses [uv](https://docs.astral.sh/uv/).
+## Install
 
 ```bash
-uv sync                       # install deps into a local venv
-uv run ruff check .           # lint
-uv run ruff format --check .  # format check
-uv run mypy src               # type-check
-uv run pytest                 # test
+aoe plugin install gh:JoaoAnt42/aoe-plugin-pr-sweep
 ```
 
-Drive the worker by hand (it reads one JSON-RPC request per line on stdin):
+Or from a local clone:
 
 ```bash
-echo '{"jsonrpc":"2.0","id":1,"method":"pr-sweep.status","params":{}}' \
-  | uv run pr-sweep-worker
-```
-## Worker protocol
-
-The host spawns the worker and exchanges newline-delimited JSON-RPC 2.0 messages
-over stdio. The worker answers a request whose method ends in `.status` and exits
-cleanly when stdin reaches EOF. A request:
-
-```json
-{"jsonrpc": "2.0", "id": 1, "method": "pr-sweep.status", "params": {}}
+aoe plugin install /path/to/aoe-plugin-pr-sweep
 ```
 
-A response:
+aoe refuses a source folder with symlinks in it, and `uv sync` fills `.venv` with them. To install from a working copy you develop in, install from an export instead:
 
-```json
-{"jsonrpc": "2.0", "id": 1, "result": {"ok": true, "runtime": "python", "message": "..."}}
+```bash
+mkdir -p /tmp/pr-sweep-src
+git archive HEAD | tar -x -C /tmp/pr-sweep-src
+aoe plugin install /tmp/pr-sweep-src
 ```
 
-Unknown methods return a JSON-RPC error with code `-32601`. See the
-[plugin authoring guide](https://agent-of-empires.com/docs/development/writing-plugins/)
-and the [plugin API reference](https://agent-of-empires.com/docs/api/plugin-api/).
+Then set it up in `config.toml` (see below), or in the host Settings in the TUI or the web dashboard. `config.toml` is the easier place for long prompts and many repositories.
 
-## Release
+## Settings
 
-Push a `v0.1.0`-style tag to run the release workflow: it
-runs checks, generates the changelog from conventional commits, and publishes a
-GitHub Release with a source archive and `sha256`. To get listed in the Agent of
-Empires featured index, see the authoring guide's publishing section.
+| Setting | Default | What it does |
+|---|---|---|
+| `repos` | empty | One item per repository, see below. With none, a run reports "no repos configured". |
+| `frequency_minutes` | 20 | Minutes between runs (1 to 1440). Changing it restarts the countdown. |
+| `dry_run` | on | Computes everything and lists what it would do, but launches nothing and records nothing as sent. |
+| `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
+| `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
+| `ignore_logins` | `*[bot]` | Logins whose comments need no action. |
+| `gh_path` | `gh` | The `gh` executable to run. |
+| `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
+| `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
+| `launch_cap` (advanced) | 5 | Most new sessions one run may open, shared by receive and review (0 to 100). |
+| `ci_rounds` (advanced) | 3 | Rounds a red CI is sent before it is reported once as needing you (0 to 100). |
+
+Text in a prompt other than `{url}`, `{repo}` and `{items}` is sent as typed.
+
+### Repository items
+
+| Field | Default | What it does |
+|---|---|---|
+| `repo` | required | `owner/name` on GitHub, `project/name` on Azure DevOps. Must match the checkout's `origin`. |
+| `path` | required | Local git checkout. A leading `~` is expanded. |
+| `profile` | required | aoe profile that owns the sessions opened for this repository. |
+| `gh_account` | empty | GitHub account whose token lists your PRs (`gh auth token -u <account>`). GitHub only. |
+| `sweep` | on | Send my open PRs that need action to sessions. |
+| `review` | off | Open one review session per run for other people's PRs that are due. |
+| `merge_command` | empty | Command shown in the ready list. `{url}` is replaced with the PR's url. Empty uses `gh pr merge` or `az repos pr update`. |
+| `azure_config_dir` | empty | Sets `AZURE_CONFIG_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
+| `azure_extension_dir` | empty | Sets `AZURE_EXTENSION_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
+
+The host, the Azure DevOps organization and the project come from the checkout's `origin` remote. A repository item with a missing field, a path that isn't a git checkout, or an `origin` that doesn't name `repo` fails alone. The run reports why, and the other repositories still run.
+
+`ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`.
+
+### `gh_path`
+
+If a wrapper around `gh` rewrites `GH_TOKEN` (for example one that picks an account from the current directory), it overwrites the token this plugin sets for each repository. Set `gh_path` to the absolute path of the real binary, such as `/usr/bin/gh`. The plugin also removes `GH_TOKEN` and `GITHUB_TOKEN` from the environment of every `gh` call it makes.
+
+### Setting it up in `config.toml`
+
+aoe keeps these settings in its global `config.toml` (`~/.config/agent-of-empires/config.toml` on Linux). Editing that file is the way I'd recommend: a prompt can span several lines between `"""` with no escaping, and a script or an agent can add many repositories at once. The plugin reads its settings through the host on every run, so the next run picks up the change with no restart.
+
+```toml
+[plugins."io.github.joaoant42.pr-sweep".settings]
+gh_path = "/usr/bin/gh"
+ignore_logins = ["*[bot]", "ci-reporter"]
+dry_run = true
+receive_prompt = """
+Handle the feedback on {url}.
+
+New since the last round:
+{items}"""
+
+[[plugins."io.github.joaoant42.pr-sweep".settings.repos]]
+_id = "6f1c2a9e-3b7d-4c55-9a0e-1d2f3a4b5c6d"
+repo = "acme/widgets"
+path = "~/src/widgets"
+profile = "default"
+gh_account = "me-dev"
+sweep = true
+review = true
+
+[[plugins."io.github.joaoant42.pr-sweep".settings.repos]]
+_id = "0b8e7d6c-5a4f-4e3d-8c2b-1a0f9e8d7c6b"
+repo = "Shop/storefront"
+path = "~/src/storefront"
+profile = "work"
+sweep = true
+review = false
+azure_config_dir = "~/.azure-shop"
+```
+
+- Add these tables after the `[plugins."io.github.joaoant42.pr-sweep"]` table that `aoe plugin install` writes, and don't repeat a table that is already there.
+- Give each repository item its own `_id`, a new UUID (`uuidgen` prints one). The Settings form uses it to track an item across edits.
+- Keys you leave out take the defaults in the table above.
+- Copy the file first. A broken `config.toml` stops aoe from loading its config.
+
+## Dry run
+
+The plugin starts with `dry_run` on. A dry run:
+
+- Lists your PRs and decides what each one needs, as a real run does.
+- Calls no `aoe add`, no `aoe send` and no `git worktree add`.
+- Writes no `state.json` and prunes nothing from it.
+- Records one "would" line in `status.json` for each launch or message it would have made.
+
+Read those lines in the home pane. Turn `dry_run` off when they look right.
+
+## Run it now
+
+```bash
+aoe plugin call io.github.joaoant42.pr-sweep run_now
+```
+
+It replies `{"accepted": true}` at once and the run happens after. The web dashboard's home pane has a Run now button that does the same.
+
+Status shows in the PR Sweep home pane on the web overview (last run, next run, the last run's lines). The inbox session's row shows `last HH:MM · next HH:MM`. The next run time is saved in `status.json`, so a restart keeps the schedule.
+
+## How sessions are launched
+
+The plugin runs the `aoe` CLI in each repository's profile:
+
+```
+aoe add <worktree> -p <profile> --tool claude --title pr-<repo>-<number> --trust-hooks --launch --prompt "..."
+```
+
+It writes the prompt to a kickoff file in the state directory and tells the session to read it. A PR gets a worktree next to the checkout, at `<checkout>-worktrees/<branch>`. A PR from a fork is fetched through the remote that names the head repository, fast-forward only.
+
+If a live session in the profile already matches the PR's title or worktree, the plugin sends it the text with `aoe send` instead.
+
+Because sessions are created through the CLI and not through the host's plugin session calls, they bypass the host's plugin session limits (profile binding, structured sessions only, 5 active per plugin). They run as terminal sessions in whichever profile you set on the repository item. That is why the plugin requests `process.spawn`.
+
+## State
+
+State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-sweep/` when `XDG_STATE_HOME` isn't set.
+
+- `state.json` records what has been sent, so a PR isn't sent twice. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
+- `status.json` holds the last and next run times and the last run's lines.
+- `kickoffs/` holds the kickoff files. Nothing prunes them yet.
+
+The `state.json` from the old `pr-sweep` script has the same format. Copy it in before you turn `dry_run` off, and the plugin sends nothing the script already sent:
+
+```bash
+mkdir -p ~/.local/state/aoe-pr-sweep
+cp ~/.local/state/pr-sweep/state.json ~/.local/state/aoe-pr-sweep/
+```
+
+Stop the old script's timer first, or both run at once.
+
+## Capabilities
+
+- `runtime.worker`: runs the worker process that holds the schedule.
+- `session.read`: reads the session list to find the inbox session and live sessions.
+- `notifications`: raises a notification when a run fails.
+- `net`: lets the worker's `gh` and `az` calls reach GitHub and Azure DevOps.
+- `process.spawn`: runs `gh`, `az`, `git` and `aoe`.
+- `fs.read`: reads the checkouts and the state files.
+- `fs.write`: writes state, status, kickoff files and worktrees.
+
+## Development
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check .
+uv run mypy src
+```
+
+The tests use fake `gh`, `az`, `git` and `aoe` commands. They need no network and no aoe install.
 
 ## License
 
-MIT
+MIT. See `LICENSE`.

@@ -8,51 +8,187 @@
 id = "io.github.joaoant42.pr-sweep"
 name = "PR Sweep"
 version = "0.1.0"
-# Manifest schema / host API version. The host rejects a manifest whose
-# api_version it does not support.
 api_version = 38
-# Host-app compatibility range (a different axis from api_version). The host
-# refuses install/update outside this range. Requires api_version >= 4.
 aoe_version = ">=1.28.0, <2.0.0"
 description = "Sweeps your PRs on GitHub and Azure DevOps on a schedule and hands the ones that need you to aoe sessions."
 
-# Capability grants are prompted at install and pinned to the manifest hash.
-# Declare only what the worker actually uses. `runtime.worker` is required to run
-# any plugin code at all. Add more (net, session.read, notifications, ...) as the
-# worker grows; see the capability table in the plugin API reference.
-capabilities = ["runtime.worker"]
+capabilities = [
+    "runtime.worker",
+    "session.read",
+    "notifications",
+    "net",
+    "process.spawn",
+    "fs.read",
+    "fs.write",
+]
 
-# Commands the plugin contributes (palette / CLI), namespaced by the host as
-# plugin.io.github.joaoant42.pr-sweep.<id>. The command-id -> worker RPC mapping
-# is host convention; the worker answers a method ending in `.status`.
-[[commands]]
-id = "status"
-title = "PR Sweep: status"
-description = "Show the PR Sweep status summary."
-
-# A setting, rendered on the TUI and web settings surfaces and stored under
-# [plugins."io.github.joaoant42.pr-sweep".settings]. The worker reads it back at
-# runtime via the config.get host RPC.
 [[settings]]
-key = "enabled"
-label = "Enable PR Sweep"
-description = "Master toggle for the plugin's behavior."
-type = "boolean"
+key = "repos"
+label = "Repositories"
+description = "One item per repository. Host, Azure DevOps organization and project are read from the checkout's origin remote, which must name the repo."
+type = "object_list"
+
+[[settings.fields]]
+key = "repo"
+label = "Repository"
+description = "owner/name on GitHub, project/name on Azure DevOps. Must match the checkout's origin."
+type = "string"
+required = true
+
+[[settings.fields]]
+key = "path"
+label = "Checkout path"
+description = "Local git checkout of the repository. A leading ~ is expanded."
+type = "string"
+required = true
+
+[[settings.fields]]
+key = "profile"
+label = "aoe profile"
+description = "Profile that owns the sessions opened for this repository."
+type = "string"
+required = true
+
+[[settings.fields]]
+key = "gh_account"
+label = "GitHub account"
+description = "Account whose token lists your PRs (gh auth token -u <account>). GitHub repositories only."
+type = "string"
+default = ""
+
+[[settings.fields]]
+key = "sweep"
+label = "Sweep my PRs"
+description = "Send my open PRs that need action to sessions."
+type = "bool"
 default = true
 
-# A UI extension point. The host renders the slot; the worker pushes display
-# state through the ui.state.set host RPC. `pane` is a dockable tool-window in a
-# session's view.
+[[settings.fields]]
+key = "review"
+label = "Review others' PRs"
+description = "Open one review session per run for other people's PRs that are due."
+type = "bool"
+default = false
+
+[[settings.fields]]
+key = "merge_command"
+label = "Merge command"
+description = "Command shown in the ready list for this repository. {url} is replaced with the PR's url. Empty uses gh pr merge or az repos pr update."
+type = "string"
+default = ""
+
+[[settings.fields]]
+key = "azure_config_dir"
+label = "AZURE_CONFIG_DIR"
+description = "Azure DevOps repositories only. A leading ~ is expanded."
+type = "string"
+default = ""
+
+[[settings.fields]]
+key = "azure_extension_dir"
+label = "AZURE_EXTENSION_DIR"
+description = "Azure DevOps repositories only. A leading ~ is expanded."
+type = "string"
+default = ""
+
+[[settings]]
+key = "frequency_minutes"
+label = "Run every (minutes)"
+description = "Minutes between sweeps. Changing it restarts the countdown."
+type = "integer"
+default = 20
+min = 1
+max = 1440
+
+[[settings]]
+key = "dry_run"
+label = "Dry run"
+description = "Compute everything and list what would be launched or sent, but launch nothing and record nothing as sent."
+type = "bool"
+default = true
+
+[[settings]]
+key = "inbox_mode"
+label = "Inbox sessions"
+description = "overall: one pr-sweep inbox session for every profile. per_profile: one pr-sweep-<profile> session per profile."
+type = "select"
+options = ["overall", "per_profile"]
+default = "overall"
+advanced = true
+
+[[settings]]
+key = "inbox_profile"
+label = "Inbox profile"
+description = "Profile that holds the overall inbox session."
+type = "string"
+default = "default"
+advanced = true
+
+[[settings]]
+key = "receive_prompt"
+label = "Receive prompt"
+description = "Sent for my PRs that need action. {url}, {repo} and {items} are replaced."
+type = "string"
+multiline = true
+default = """
+Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.
+
+New since the last round:
+{items}"""
+
+[[settings]]
+key = "review_prompt"
+label = "Review prompt"
+description = "Sent for each other-author PR due for review. {url} and {repo} are replaced."
+type = "string"
+multiline = true
+default = "Review the pull request {url} and leave your review on it."
+
+[[settings]]
+key = "ignore_logins"
+label = "Ignored commenters"
+description = "Logins whose comments need no action. Globs allowed, case-insensitive."
+type = "string_list"
+default = ["*[bot]"]
+
+[[settings]]
+key = "launch_cap"
+label = "New sessions per run"
+description = "Most new sessions one run may open, shared by receive and review."
+type = "integer"
+default = 5
+min = 0
+max = 100
+advanced = true
+
+[[settings]]
+key = "ci_rounds"
+label = "CI rounds"
+description = "Rounds a red CI is sent before it is reported once as needing you."
+type = "integer"
+default = 3
+min = 0
+max = 100
+advanced = true
+
+[[settings]]
+key = "gh_path"
+label = "gh executable"
+description = "Absolute path of a gh that does not rewrite GH_TOKEN, for example /usr/bin/gh."
+type = "string"
+default = "gh"
+
+[[provider_calls]]
+name = "run_now"
+
 [[ui]]
-slot = "pane"
+slot = "home-pane"
 id = "pr_sweep_pane"
 
-# Tier 1 worker: the executable the host spawns and supervises, speaking ndjson
-# JSON-RPC over stdio. The entrypoint MUST be plugin-relative so the daemon's
-# PATH never decides whether the worker launches. The build steps run in the
-# user's interactive shell at install/update, where PATH is reliable. They build
-# into .aoe-build/ (the host's BUILD_OUTPUT_DIR), which the host excludes from
-# the plugin tree hash. Scoped to posix.
+[[ui]]
+slot = "row-column"
+id = "pr_sweep_status"
+
 [runtime]
 kind = "command"
 command = [".aoe-build/venv/bin/pr-sweep-worker"]

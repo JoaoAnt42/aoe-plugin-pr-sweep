@@ -57,7 +57,23 @@ ignore = [
 fixable = ["ALL"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "ANN", "INP001", "D", "S603", "PLR2004"]
+"src/pr_sweep/errors.py" = ["N818"]
+"tests/**" = [
+    "S101", "ANN", "INP001", "D", "S603", "PLR2004",
+    "ARG001", "ARG002", "ARG005",
+    "BLE001",
+    "C408", "C901",
+    "E501", "E731",
+    "FBT002", "FBT003",
+    "I001",
+    "PLC0415", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR0917",
+    "PT018",
+    "PTH208",
+    "RUF015", "RUF059", "RUF100",
+    "S105",
+    "SLOT000",
+    "UP017",
+]
 
 [tool.ruff.format]
 quote-style = "double"
