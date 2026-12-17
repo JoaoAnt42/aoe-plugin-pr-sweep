@@ -92,7 +92,7 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[T
             comment, _, shown, _ = read[0]
             items.append(Item(f"thread:{thread_id}", f"thread by {shown}: {summary(comment.get('content') or '')}"))
             continue
-        comment, key, shown, _ = next(entry for entry in reversed(read) if not entry[3])
+        comment, key, shown = next((comment, key, shown) for comment, key, shown, bot in reversed(read) if not bot)
         if key.lower() != user.lower():
             items.append(
                 Item(
