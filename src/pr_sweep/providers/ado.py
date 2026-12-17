@@ -5,9 +5,9 @@ from urllib.parse import quote, unquote
 
 from pr_sweep.config import Config, Repo, short_name
 from pr_sweep.errors import Failed
-from pr_sweep.models import Item, Pr, Review
+from pr_sweep.models import Item, Pr, Review, Thread
 from pr_sweep.proc import run
-from pr_sweep.providers import collect, is_bot, parse_json, reason, summary, typed
+from pr_sweep.providers import collect, is_bot, parse_json, reason, summary, thread_of, typed
 
 EPOCH = datetime.fromtimestamp(0, UTC)
 REVIEW_LIMIT = 100
@@ -54,7 +54,7 @@ def az_user(repo: Repo) -> str:
     return user
 
 
-def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[str], list[Item]]:
+def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[Thread], list[Item]]:
     answer = az_json(
         repo,
         "devops",
@@ -70,33 +70,38 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[s
         f"repositoryId={short_name(repo)}",
         f"pullRequestId={number}",
     )
-    open_ids, items = [], []
+    build_service = f"build service ({org_name(repo).lower()})"
+    threads, items = [], []
     for thread in typed(answer, list, "value"):
         if thread.get("isDeleted") or thread.get("status") not in ("active", "pending"):
             continue
-        thread_id = typed(thread, int, "id")
-        open_ids.append(str(thread_id))
+        thread_id = str(typed(thread, int, "id"))
         comments = typed(thread, list, "comments")
         if not comments or comments[0].get("commentType") == "system":
+            threads.append(thread_of(thread_id, [], user))
             continue
+        names, authors = [], []
+        for comment in comments:
+            author = comment.get("author") or {}
+            login, name = author.get("uniqueName") or "", author.get("displayName") or ""
+            names.append(name or login)
+            bot = is_bot(login, cfg.ignore_logins) or name.lower().endswith(build_service)
+            authors.append((login or name, bot))
+        found = thread_of(thread_id, authors, user)
+        threads.append(found)
         last = comments[-1]
-        author = last.get("author") or {}
-        login, name = author.get("uniqueName") or "", author.get("displayName") or ""
-        if (
-            (login and login.lower() == user.lower())
-            or is_bot(login, cfg.ignore_logins)
-            or name.lower().endswith(
-                f"build service ({org_name(repo).lower()})",
+        if not found.blocking:
+            items.append(
+                Item(f"thread:{thread_id}", f"thread by {names[0]}: {summary(comments[0].get('content') or '')}")
             )
-        ):
-            continue
-        items.append(
-            Item(
-                f"thread:{thread_id}:{typed(last, int, 'id')}",
-                f"thread by {name or login}: {summary(last.get('content') or '')}",
+        elif authors[-1][0].lower() != user.lower() and not authors[-1][1]:
+            items.append(
+                Item(
+                    f"thread:{thread_id}:{typed(last, int, 'id')}",
+                    f"thread by {names[-1]}: {summary(last.get('content') or '')}",
+                )
             )
-        )
-    return open_ids, items
+    return threads, items
 
 
 def ado_policies(repo: Repo, number: int) -> tuple[str, bool]:
@@ -129,7 +134,7 @@ def read_ado_pr(repo: Repo, cfg: Config, user: str, node: Any, url: str) -> Pr:
         (item.get("uniqueName") or item.get("displayName") or "", typed(item, int, "vote"))
         for item in typed(node, list, "reviewers")
     ]
-    open_ids, items = ado_threads(repo, cfg, user, number)
+    threads, items = ado_threads(repo, cfg, user, number)
     items += [Item(f"vote:{who}:{vote}", f"vote {vote} by {who}") for who, vote in votes if vote < 0]
     rollup, squash = ado_policies(repo, number)
     decision = (
@@ -146,7 +151,7 @@ def read_ado_pr(repo: Repo, cfg: Config, user: str, node: Any, url: str) -> Pr:
         sha,
         branch,
         EPOCH,
-        open_ids,
+        threads,
         [],
         rollup,
         title,

@@ -34,7 +34,7 @@ def feedback(pr: Pr, account: str, ignore_logins: list[str]) -> tuple[list[Item]
             add(item.id, item.text)
     else:
         for thread in pr.threads:
-            add(thread, "unresolved review thread")
+            add(thread.item_id, f"unresolved review thread by {thread.author}{'' if thread.blocking else ' (bot)'}")
         if pr.decision == "CHANGES_REQUESTED":
             asked = [note for note in pr.notes if note.state == "CHANGES_REQUESTED"]
             if asked:
@@ -57,7 +57,7 @@ def _waiting_for(pr: Pr, commenters: list[str], *, was_ready: bool) -> str | Non
         (pr.rollup != "SUCCESS", f"checks {(pr.rollup or 'none').lower()}"),
         (unknown and not was_ready, "mergeability unknown"),
         (not unknown and pr.mergeable != "MERGEABLE", f"not mergeable ({pr.mergeable})"),
-        (bool(pr.threads), "unresolved threads"),
+        (any(thread.blocking for thread in pr.threads), "unresolved threads"),
         (bool(commenters), f"comments since last push (by {', '.join(commenters)})"),
     )
     return next((reason for failed, reason in gates if failed), None)
