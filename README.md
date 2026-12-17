@@ -37,7 +37,7 @@ git archive HEAD | tar -x -C /tmp/pr-sweep-src
 aoe plugin install /tmp/pr-sweep-src
 ```
 
-Then set it up in the host Settings, in the TUI or the web dashboard, or in `config.toml` (see below).
+Then set it up in `config.toml` (see below), or in the host Settings in the TUI or the web dashboard. `config.toml` is the easier place for long prompts and many repositories.
 
 ## Settings
 
@@ -81,13 +81,18 @@ If a wrapper around `gh` rewrites `GH_TOKEN` (for example one that picks an acco
 
 ### Setting it up in `config.toml`
 
-aoe keeps these settings in its global `config.toml` (`~/.config/agent-of-empires/config.toml` on Linux). Editing that file works as well as the Settings form, and it's the easy way for a script or an agent to add many repositories. The plugin reads its settings through the host on every run, so the next run picks up the change with no restart.
+aoe keeps these settings in its global `config.toml` (`~/.config/agent-of-empires/config.toml` on Linux). Editing that file is the way I'd recommend: a prompt can span several lines between `"""` with no escaping, and a script or an agent can add many repositories at once. The plugin reads its settings through the host on every run, so the next run picks up the change with no restart.
 
 ```toml
 [plugins."io.github.joaoant42.pr-sweep".settings]
 gh_path = "/usr/bin/gh"
 ignore_logins = ["*[bot]", "ci-reporter"]
 dry_run = true
+receive_prompt = """
+Handle the feedback on {url}.
+
+New since the last round:
+{items}"""
 
 [[plugins."io.github.joaoant42.pr-sweep".settings.repos]]
 _id = "6f1c2a9e-3b7d-4c55-9a0e-1d2f3a4b5c6d"
