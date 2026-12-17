@@ -3014,13 +3014,16 @@ def test_a_busy_check_that_fails_opens_nothing_and_fails_only_that_pr_or_repo(h,
         h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
         broken, fine, kept = pr_url(WIDGETS, 1), "pr-gadgets-1", pr_url("acme/gadgets", 1)
         failed = f"{broken} aoe-boom"
+        reached = f"{broken} receive:"
     else:
         h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
         h.add_repo("acme/more", profile="other", review_only=True, review_prs=[review_node(1, "acme/more")])
         fine, kept = "review-more", f"review:{pr_url('acme/more', 1)}"
         failed = "acme/revs aoe-boom"
+        reached = f"{pr_url('acme/revs', 1)} review: open a session"
     h.fake.list_script = [(0, "[]", ""), (1, "", "aoe-boom")]
     assert h.run() == 1, h.out
+    assert h.lines_with(reached)
     assert h.lines_with("aoe-boom") == [failed]
     assert titles(h.adds()) == [fine]
     assert set(h.snapshot()) == {kept}

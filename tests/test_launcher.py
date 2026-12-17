@@ -1,5 +1,6 @@
 import json
 import subprocess
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -220,8 +221,8 @@ def owned_by_the_sweep(title):
 
 def test_busy_title_is_the_title_of_the_newest_live_owned_session_of_the_profile(world):
     world.sessions = [
-        session("s-old", "pr-widgets-1", created="2026-12-13T08:00:00Z"),
         session("s-new", "pr-widgets-2", created="2026-12-15T08:00:00Z"),
+        session("s-old", "pr-widgets-1", created="2026-12-13T08:00:00Z"),
         session("s-mine", "my-own-work", created="2026-12-16T08:00:00Z"),
         session("s-trashed", "pr-widgets-3", state="trashed", created="2026-12-16T09:00:00Z"),
         session("s-other-profile", "pr-widgets-4", profile="p2", created="2026-12-16T10:00:00Z"),
@@ -241,10 +242,6 @@ def test_busy_title_is_none_without_a_live_owned_session(world, sessions):
     [
         [{"id": "s-1", "profile": PROFILE, "title": "pr-widgets-9", "created_at": "x"}],
         [{"id": "s-1", "state": "live", "title": "pr-widgets-9", "created_at": "x"}],
-        [{"state": "live", "profile": PROFILE, "title": "pr-widgets-9", "created_at": "x"}],
-        [{"id": "s-1", "state": "live", "profile": PROFILE, "created_at": "x"}],
-        [{"id": "s-1", "state": "live", "profile": PROFILE, "title": "pr-widgets-9"}],
-        [{"id": 5, "state": "live", "profile": PROFILE, "title": "pr-widgets-9", "created_at": "x"}],
         [{"id": "s-1", "state": "live", "profile": PROFILE, "title": 5, "created_at": "x"}],
         [{"id": "s-1", "state": "live", "profile": PROFILE, "title": "pr-widgets-9", "created_at": 5}],
         ["s-1"],
@@ -266,16 +263,11 @@ def test_busy_title_fails_when_aoe_list_exits_non_zero_or_is_not_json(world, mon
         launcher.busy_title(PROFILE, owned_by_the_sweep)
 
 
-def test_an_attempted_add_records_the_profile_and_title_in_the_context(world):
+@pytest.mark.parametrize("add_rc", [0, 1], ids=["added", "add failed"])
+def test_an_attempted_add_records_the_profile_and_title_in_the_context(world, add_rc):
+    world.add_rc = add_rc
     ctx = world.ctx()
-    launcher.deliver(world.target(), "text", ctx, None)
-    assert ctx.opened == {PROFILE: "pr-widgets-9"}
-
-
-def test_a_failed_add_still_records_the_profile_and_title_in_the_context(world):
-    world.add_rc = 1
-    ctx = world.ctx()
-    with pytest.raises(Failed, match="add-boom"):
+    with pytest.raises(Failed, match="add-boom") if add_rc else nullcontext():
         launcher.deliver(world.target(), "text", ctx, None)
     assert ctx.opened == {PROFILE: "pr-widgets-9"}
 

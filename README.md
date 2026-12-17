@@ -125,7 +125,7 @@ The plugin starts with `dry_run` on. A dry run:
 - Lists your PRs and decides what each one needs, as a real run does.
 - Calls no `aoe add`, no `aoe send` and no `git worktree add`.
 - Writes no `state.json` and prunes nothing from it.
-- Records one "would" line in `status.json` for each launch or message it would have made.
+- Records one "would" line in `status.json` for each message it would have sent, and for the first session it would have opened in each profile. Later sessions in that profile get the defer line a real run would show.
 
 Read those lines in the home pane. Turn `dry_run` off when they look right.
 
@@ -153,9 +153,9 @@ If a live session in the profile already matches the PR's title or worktree, the
 
 A profile gets one session at a time:
 
-- A profile gets no new session while a live session PR Sweep opened in it exists. That means a session titled `pr-<repo>-<number>` or `review-<repo>`, in any status, stopped included.
+- A profile gets no new session while a live session PR Sweep opened in it exists. That means a session titled `pr-<repo>-<number>` or `review-<repo>` for a repository on that profile, in any status, stopped included.
 - A run opens at most one new session per profile.
-- A deferred PR is not recorded, so the next run looks at it again. The run status shows `defer <url>: profile <p> busy with <title>`.
+- A deferred PR is not recorded, so the next run looks at it again. The run status shows `defer <url>: profile <p> busy with <title>`, or `defer <repo>: ...` for a review batch.
 - Sends to a PR's existing session still happen.
 - Archive or delete a finished session to free its profile.
 - Inbox sessions and your own sessions don't count.
