@@ -1,8 +1,21 @@
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, unquote
 
-from pr_sweep.proc import run  # noqa: F401
+from pr_sweep.proc import run
+
+GITHUB_REMOTES = (
+    re.compile(r"^git@github\.com[^:/]*:([^/]+)/([^/]+?)(?:\.git)?/?$"),
+    re.compile(r"^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?/?$"),
+    re.compile(r"^ssh://git@github\.com/([^/]+)/([^/]+?)(?:\.git)?/?$"),
+)
+ADO_REMOTES = (
+    re.compile(r"^git@ssh\.dev\.azure\.com:v3/([^/]+)/([^/]+)/([^/]+?)(?:\.git)?/?$"),
+    re.compile(r"^https://(?:[^@/]+@)?dev\.azure\.com/([^/]+)/([^/]+)/_git/([^/]+?)(?:\.git)?/?$"),
+)
+INBOX_MODES = ("overall", "per_profile")
 
 DEFAULT_RECEIVE_PROMPT = "Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch."
 DEFAULT_REVIEW_PROMPT = "Review the pull request {url} and leave your review on it."
@@ -42,9 +55,114 @@ class Config:
     gh_path: str = "gh"
 
 
-def load(settings: dict[str, Any]) -> Config:  # noqa: ARG001
-    return Config()
-
-
-def parse_remote(url: str) -> tuple[str, dict[str, str]] | None:  # noqa: ARG001
+def parse_remote(url: str) -> tuple[str, dict[str, str]] | None:
+    url = url.strip()
+    for pattern in GITHUB_REMOTES:
+        found = pattern.match(url)
+        if found:
+            return f"{found[1]}/{found[2]}", {"host": "github"}
+    for pattern in ADO_REMOTES:
+        found = pattern.match(url)
+        if found:
+            org, project, name = (unquote(part) for part in found.groups())
+            return f"{project}/{name}", {"host": "ado", "org": org, "project": project, "repo": name}
     return None
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _flag(value: Any, default: bool) -> bool:  # noqa: FBT001
+    return value if isinstance(value, bool) else default
+
+
+def _count(value: Any, default: int) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def _home(value: str) -> str:
+    return str(Path(value).expanduser()) if value else ""
+
+
+def _build_repo(item: dict[str, Any]) -> Repo:
+    repo = _text(item.get("repo"))
+    if not repo:
+        raise ValueError("missing repo")
+    profile = _text(item.get("profile"))
+    if not profile:
+        raise ValueError("missing profile")
+    raw_path = _text(item.get("path"))
+    if not raw_path:
+        raise ValueError("missing path")
+    path = Path(raw_path).expanduser()
+    if not (path / ".git").exists():
+        raise ValueError(f"no git checkout at {path}")
+    result = run(["git", "-C", str(path), "remote", "get-url", "origin"])
+    if result.returncode:
+        raise ValueError(f"no origin remote at {path}")
+    parsed = parse_remote(result.stdout)
+    if parsed is None:
+        raise ValueError("origin is not GitHub or Azure DevOps")
+    name, info = parsed
+    if name.lower() != repo.lower():
+        raise ValueError(f"origin names {name}")
+    fields: dict[str, Any] = {}
+    if info["host"] == "ado":
+        fields = {"org_url": f"https://dev.azure.com/{quote(info['org'])}", "project": info["project"]}
+    return Repo(
+        repo=repo,
+        path=path,
+        profile=profile,
+        gh_account=_text(item.get("gh_account")),
+        sweep=_flag(item.get("sweep"), default=True),
+        review=_flag(item.get("review"), default=False),
+        merge_command=_text(item.get("merge_command")),
+        azure_config_dir=_home(_text(item.get("azure_config_dir"))),
+        azure_extension_dir=_home(_text(item.get("azure_extension_dir"))),
+        host=info["host"],
+        name=name,
+        **fields,
+    )
+
+
+def _load_repos(raw: Any, cfg: Config) -> None:
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        cfg.lines.append("repos is not a list")
+        return
+    for index, item in enumerate(raw):
+        label = f"repos[{index}]"
+        if not isinstance(item, dict):
+            cfg.lines.append(f"{label}: not an object")
+            continue
+        profile = _text(item.get("profile"))
+        try:
+            cfg.repos.append(_build_repo(item))
+        except ValueError as error:
+            cfg.lines.append(f"{label} {_text(item.get('repo'))}: {error}".replace(" :", ":"))
+            if profile:
+                cfg.partial_profiles.add(profile)
+    if not raw:
+        cfg.lines.append("no repos configured")
+
+
+def load(settings: dict[str, Any]) -> Config:
+    defaults = Config()
+    cfg = Config(
+        frequency_minutes=max(1, _count(settings.get("frequency_minutes"), defaults.frequency_minutes)),
+        dry_run=_flag(settings.get("dry_run"), default=defaults.dry_run),
+        inbox_mode=settings["inbox_mode"] if settings.get("inbox_mode") in INBOX_MODES else defaults.inbox_mode,
+        inbox_profile=_text(settings.get("inbox_profile")) or defaults.inbox_profile,
+        receive_prompt=_text(settings.get("receive_prompt")) or defaults.receive_prompt,
+        review_prompt=_text(settings.get("review_prompt")) or defaults.review_prompt,
+        launch_cap=max(0, _count(settings.get("launch_cap"), defaults.launch_cap)),
+        ci_rounds=max(0, _count(settings.get("ci_rounds"), defaults.ci_rounds)),
+        gh_path=_text(settings.get("gh_path")) or defaults.gh_path,
+    )
+    logins = settings.get("ignore_logins")
+    if isinstance(logins, list):
+        cfg.ignore_logins = [login.strip() for login in logins if isinstance(login, str) and login.strip()]
+    _load_repos(settings.get("repos"), cfg)
+    return cfg
