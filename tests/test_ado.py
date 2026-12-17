@@ -6,12 +6,15 @@ import pytest
 
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
+from pr_sweep.models import Thread
 from pr_sweep.providers import ado
 
 ORG_URL = "https://dev.azure.com/example-org"
 USER = "me@example.org"
 REV_A = "rev-a@example.org"
 REV_B = "rev-b@example.org"
+BOT = "review-bot@example.org"
+BUILD_SERVICE = "Storefront Build Service (example-org)"
 CONFIG_DIR = "/azure/config"
 EXTENSION_DIR = "/azure/extensions"
 
@@ -151,7 +154,7 @@ def test_list_mine_lists_my_active_prs_with_the_repo_azure_dirs(az, repo):
         "Rename widget",
     )
     assert (pr.decision, pr.rollup, pr.mergeable, pr.squash) == ("CHANGES_REQUESTED", "SUCCESS", "MERGEABLE", True)
-    assert pr.threads == ["1"]
+    assert pr.threads == [Thread("1", REV_A, True, "1")]
     assert pr.items is not None
     assert sorted(item.id for item in pr.items) == sorted(["thread:1:11", f"vote:{REV_B}:-10"])
     [cmd] = az.listings()
@@ -163,6 +166,70 @@ def test_list_mine_lists_my_active_prs_with_the_repo_azure_dirs(az, repo):
     for _, env in az.calls:
         assert env["AZURE_CONFIG_DIR"] == CONFIG_DIR
         assert env["AZURE_EXTENSION_DIR"] == EXTENSION_DIR
+
+
+ME_AUTHOR = person(USER)
+PERSON = person(REV_A)
+OTHER = person(REV_B)
+BOT_AUTHOR = person(BOT)
+BUILD_AUTHOR = {"uniqueName": "", "displayName": BUILD_SERVICE}
+
+
+@pytest.mark.parametrize(
+    ("comments", "blocking", "item_id"),
+    [
+        ([comment(11, PERSON)], True, "thread:1:11"),
+        ([comment(11, PERSON), comment(12, OTHER)], True, "thread:1:12"),
+        ([comment(11, PERSON), comment(12, ME_AUTHOR)], True, None),
+        ([comment(11, PERSON), comment(12, BOT_AUTHOR)], True, None),
+        ([comment(11, BOT_AUTHOR)], False, "thread:1"),
+        ([comment(11, BOT_AUTHOR), comment(12, BOT_AUTHOR), comment(13, BUILD_AUTHOR)], False, "thread:1"),
+        ([comment(11, BOT_AUTHOR), comment(12, ME_AUTHOR)], False, "thread:1"),
+        ([comment(11, BUILD_AUTHOR)], False, "thread:1"),
+        ([comment(11, BOT_AUTHOR), comment(12, OTHER)], True, "thread:1:12"),
+        ([comment(11, BOT_AUTHOR), comment(12, OTHER), comment(13, ME_AUTHOR)], True, None),
+        ([comment(11, PERSON, kind="system"), comment(12, OTHER)], True, None),
+        ([], True, None),
+    ],
+    ids=[
+        "person",
+        "person then another person",
+        "person then me",
+        "person then a bot",
+        "bot",
+        "bot then bots and the build service",
+        "bot then me",
+        "build service",
+        "bot then a person",
+        "bot then a person then me",
+        "system first",
+        "empty",
+    ],
+)
+def test_an_active_thread_blocks_unless_a_bot_opened_it_and_only_bots_and_i_replied(
+    az, repo, comments, blocking, item_id
+):
+    az.threads[101] = threads_answer(thread(1, comments))
+    cfg = Config(ignore_logins=["*[bot]", "review-bot*"])
+
+    threads, items = ado.ado_threads(repo, cfg, USER, 101)
+
+    assert [(found.id, found.blocking) for found in threads] == [("1", blocking)]
+    assert [item.id for item in items] == ([item_id] if item_id else [])
+
+
+def test_a_bot_thread_item_names_its_author_and_a_person_thread_keeps_its_item_text(az, repo):
+    az.threads[101] = threads_answer(
+        thread(1, [comment(11, BOT_AUTHOR, content="consider a rename")]),
+        thread(2, [comment(21, PERSON, content="please change this")]),
+    )
+
+    threads, items = ado.ado_threads(repo, Config(ignore_logins=["review-bot*"]), USER, 101)
+
+    assert threads == [Thread("1", BOT, False, "1"), Thread("2", REV_A, True, "2")]
+    assert [item.id for item in items] == ["thread:1", "thread:2:21"]
+    assert BOT in items[0].text
+    assert "consider a rename" in items[0].text
 
 
 def test_list_mine_leaves_the_azure_dirs_alone_when_the_repo_sets_none(az, repo, monkeypatch):

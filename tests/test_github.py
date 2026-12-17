@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7,7 +8,7 @@ import pytest
 
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
-from pr_sweep.models import Note
+from pr_sweep.models import Note, Thread
 from pr_sweep.providers import github
 
 ACCOUNT = "me-dev"
@@ -30,6 +31,22 @@ def author_of(login, bot=False):
     if not login:
         return None
     return {"login": login, "__typename": "Bot" if bot else "User"}
+
+
+def thread_lookup(authors):
+    if authors is None:
+        return None
+    return {
+        "comments": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [{"author": None if who is None else author_of(*who)} for who in authors],
+        }
+    }
+
+
+def thread_entry(thread):
+    thread_id, resolved, *rest = thread
+    return {"id": thread_id, "isResolved": resolved, "_lookup": thread_lookup(rest[0] if rest else [("rev-a", False)])}
 
 
 def pr_node(
@@ -67,7 +84,7 @@ def pr_node(
         },
         "reviewThreads": {
             "pageInfo": {"hasNextPage": False},
-            "nodes": [{"id": i, "isResolved": r} for i, r in threads],
+            "nodes": [thread_entry(thread) for thread in threads],
         },
         "comments": {
             "pageInfo": {"hasPreviousPage": False},
@@ -121,13 +138,34 @@ class FakeGh:
             if token:
                 return subprocess.CompletedProcess(cmd, 0, token + "\n", "")
             return subprocess.CompletedProcess(cmd, 1, "", "no token")
+        if cmd[1:3] == ["api", "graphql"] and "nodes(ids" in " ".join(cmd):
+            out = json.dumps(self.thread_answer(" ".join(cmd)))
+            return subprocess.CompletedProcess(cmd, 0, out, "")
         if cmd[1:3] == ["api", "graphql"]:
             out = self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
             return subprocess.CompletedProcess(cmd, 0, out, "")
         return subprocess.CompletedProcess(cmd, 127, "", "unexpected command")
 
+    def thread_answer(self, joined):
+        known = {
+            entry["id"]: entry["_lookup"]
+            for node in self.answer["data"]["search"]["nodes"]
+            for entry in node["reviewThreads"]["nodes"]
+        }
+        asked = sorted(
+            (match.start(), thread_id)
+            for thread_id in known
+            for match in re.finditer(rf"(?<![\w:-]){re.escape(thread_id)}(?![\w:-])", joined)
+        )
+        ids = list(dict.fromkeys(thread_id for _, thread_id in asked))
+        nodes = [None if known[i] is None else {"id": i, **known[i]} for i in ids]
+        return {"data": {"nodes": nodes}}
+
     def graphql(self):
         return [(cmd, env) for cmd, env in self.calls if cmd[1:3] == ["api", "graphql"]]
+
+    def lookups(self):
+        return [" ".join(cmd) for cmd, _ in self.graphql() if "nodes(ids" in " ".join(cmd)]
 
 
 @pytest.fixture
@@ -175,7 +213,7 @@ def test_list_mine_reads_the_node_into_a_pr(gh, repo):
                 rollup="FAILURE",
                 mergeable="CONFLICTING",
                 fork="fork-user/widgets",
-                threads=[("t1", False), ("t2", True)],
+                threads=[("t1", False, [("alice", False)]), ("t2", True)],
                 comments=[("c1", "rev-a", False, "please rename"), ("c2", "linear", True, "synced")],
                 reviews=[("r1", "rev-a", "CHANGES_REQUESTED", "fix it")],
             )
@@ -201,12 +239,67 @@ def test_list_mine_reads_the_node_into_a_pr(gh, repo):
         "fork-user/widgets",
     )
     assert pr.committed == datetime(2026, 12, 10, 10, 0, tzinfo=UTC)
-    assert pr.threads == ["t1"]
+    assert pr.threads == [Thread("t1", "alice", True, "t1")]
     after = datetime(2026, 12, 10, 11, 0, tzinfo=UTC)
     assert pr.notes == [
         Note("c1", "comment", "rev-a", "", "please rename", after, True),
         Note("c2", "comment", "linear", "", "synced", after, False),
         Note("r1", "review", "rev-a", "CHANGES_REQUESTED", "fix it", after, True),
+    ]
+
+
+def test_thread_authors_are_read_with_one_nodes_call_per_pr_that_has_unresolved_threads(gh, repo):
+    gh.answer = search_answer(
+        [
+            pr_node(
+                1,
+                threads=[
+                    ("PRRT_person", False, [("alice", False)]),
+                    ("PRRT_app", False, [("coderabbitai", True)]),
+                    ("PRRT_listed", False, [("linear", False), (ACCOUNT.upper(), False)]),
+                    ("PRRT_replied", False, [("coderabbitai", True), ("alice", False)]),
+                    ("PRRT_done", True, [("alice", False)]),
+                ],
+            ),
+            pr_node(2),
+            pr_node(3, draft=True, threads=[("PRRT_draft", False)]),
+            pr_node(4, threads=[("PRRT_other", False, [("coderabbitai", True), (ACCOUNT, False)])]),
+        ]
+    )
+
+    prs, failures, drafts = github.list_mine(repo, Config(ignore_logins=["linear"]), TOKEN)
+
+    assert failures == []
+    assert drafts == [pr_url(WIDGETS, 3)]
+    by_number = {pr.number: pr for pr in prs}
+    assert by_number[1].threads == [
+        Thread("PRRT_person", "alice", True, "PRRT_person"),
+        Thread("PRRT_app", "coderabbitai", False, "PRRT_app"),
+        Thread("PRRT_listed", "linear", False, "PRRT_listed"),
+        Thread("PRRT_replied", "coderabbitai", True, "PRRT_replied:person"),
+    ]
+    assert by_number[2].threads == []
+    assert by_number[4].threads == [Thread("PRRT_other", "coderabbitai", False, "PRRT_other")]
+    first, second = gh.lookups()
+    assert len(gh.graphql()) == 3
+    for thread_id in ("PRRT_person", "PRRT_app", "PRRT_listed", "PRRT_replied"):
+        assert thread_id in first
+    for thread_id in ("PRRT_done", "PRRT_draft", "PRRT_other"):
+        assert thread_id not in first
+    assert "PRRT_other" in second
+
+
+def test_a_deleted_thread_is_dropped_and_a_thread_without_a_known_author_is_the_blocking_ghost(gh, repo):
+    gh.answer = search_answer(
+        [pr_node(1, threads=[("PRRT_gone", False, None), ("PRRT_empty", False, []), ("PRRT_null", False, [None])])]
+    )
+
+    prs, failures, _ = github.list_mine(repo, Config(), TOKEN)
+
+    assert failures == []
+    assert prs[0].threads == [
+        Thread("PRRT_empty", "ghost", True, "PRRT_empty"),
+        Thread("PRRT_null", "ghost", True, "PRRT_null"),
     ]
 
 
