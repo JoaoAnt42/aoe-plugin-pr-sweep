@@ -3,6 +3,7 @@ from datetime import datetime
 from pathlib import Path
 
 from pr_sweep.config import Config
+from pr_sweep.proc import run  # noqa: F401
 
 
 @dataclass
