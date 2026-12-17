@@ -908,6 +908,10 @@ def first_review(change):
     return on_node(lambda node: change(node["reviews"]["nodes"][0]))
 
 
+def first_review_thread(change):
+    return on_node(lambda node: change(node["reviewThreads"]["nodes"][0]))
+
+
 GITHUB_REVIEW_WHOLE_REPO = {
     "not json": "<html>502 bad gateway</html>",
     "error body": {"errors": [{"message": "rate limited"}]},
@@ -935,6 +939,11 @@ GITHUB_REVIEW_ONE_PR = {
     "review commit missing": first_review(lambda r: r.pop("commit")),
     "review commit oid not a string": first_review(lambda r: r.update(commit={"oid": 5})),
     "review commit not an object": first_review(lambda r: r.update(commit="abc")),
+    "no reviewThreads": drop("reviewThreads"),
+    "threads without hasNextPage": on_node(lambda n: n["reviewThreads"]["pageInfo"].pop("hasNextPage")),
+    "thread without isResolved": first_review_thread(lambda t: t.pop("isResolved")),
+    "thread first comment without nodes": first_review_thread(lambda t: t["first"].pop("nodes")),
+    "thread last comment without nodes": first_review_thread(lambda t: t["last"].pop("nodes")),
 }
 GITHUB_REVIEW_CASES = (
     [pytest.param(case, "repo", id=f"repo-{label}") for label, case in GITHUB_REVIEW_WHOLE_REPO.items()]
@@ -950,7 +959,9 @@ def test_malformed_github_review_answers_fail_only_the_unreadable_part(h, case, 
         broken,
         review_only=True,
         review_prs=[
-            review_node(1, broken, reviews=[("rev-b", "COMMENTED", head_of(1))]),
+            review_node(
+                1, broken, reviews=[("rev-b", "COMMENTED", head_of(1))], review_threads=[(False, ACCOUNT, ACCOUNT)]
+            ),
             review_node(2, broken, draft=True),
         ],
     )
@@ -1087,6 +1098,8 @@ ADO_REVIEW_ONE_PR = {
     "commitId missing": ado_on_node(without("lastMergeSourceCommit", "commitId")),
     "commitId not a string": ado_on_node(lambda n: n["lastMergeSourceCommit"].update(commitId=5)),
 }
+
+
 def broken_thread(status, change):
     return lambda: threads_answer(change(thread(1, [comment(11, REV_A)], status=status)))
 
@@ -2849,6 +2862,98 @@ def test_a_failed_save_after_a_pr_is_held_prints_one_line_and_the_next_repo_stil
     assert len([line for line in h.lines_with("cannot save") if line.startswith(SHOP_NAME)]) == 1, h.out
     assert h.all_launches() == []
     assert h.snapshot()[f"review-held:{ledger_url(2)}"] == []
+
+
+def github_held_review(*threads, number=1, **kwargs):
+    return review_node(
+        number, **{"reviews": [(ACCOUNT, "COMMENTED", head_of(number))], **kwargs}, review_threads=threads
+    )
+
+
+@pytest.mark.parametrize(
+    "answered",
+    [(False, ACCOUNT, "rev-a"), (True, ACCOUNT, ACCOUNT)],
+    ids=["the author replied", "the author resolved it"],
+)
+def test_a_github_pr_waiting_on_the_author_is_reviewed_again_once_the_author_answers_on_the_same_head(h, answered):
+    url = pr_url("acme/revs", 1)
+    h.add_repo("acme/revs", review_only=True, review_prs=[github_held_review((False, ACCOUNT, ACCOUNT))])
+    h.write_state({f"review:{url}": [head_of(1)], "unrelated": ["x"]})
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} skip: waiting on the author"]
+    assert h.all_launches() == []
+    assert h.snapshot() == {f"review-held:{url}": [], "unrelated": ["x"]}
+    assert h.run() == 0, h.out
+    assert h.all_launches() == []
+    h.fake.review_search["acme/revs"] = search_answer([github_held_review(answered)])
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["review-revs"]
+    assert urls_in(h.fake.kickoffs["review-revs"]) == [f"Review {url} in acme/revs."]
+    assert h.snapshot()[f"review:{url}"] == [head_of(1)]
+    assert f"review-held:{url}" not in h.snapshot()
+
+
+def test_github_threads_that_are_not_waiting_on_the_author_leave_the_routing_as_it_was_and_write_no_held_key(h):
+    mine = (False, ACCOUNT, ACCOUNT)
+    h.add_repo(
+        "acme/revs",
+        review_only=True,
+        review_prs=[
+            review_node(1, review_threads=[(False, "rev-a", ACCOUNT)]),
+            review_node(2),
+            github_held_review((False, ACCOUNT, "rev-a"), number=3),
+            github_held_review((True, ACCOUNT, ACCOUNT), number=4),
+            review_node(5, reviews=[("rev-a", "CHANGES_REQUESTED", head_of(5))], review_threads=[mine]),
+            review_node(6, review_threads=[mine], more_threads=True),
+            review_node(7, review_threads=[mine]),
+        ],
+    )
+    assert h.run() == 0, h.out
+    assert urls_in(h.fake.kickoffs["review-revs"]) == [
+        f"Review {pr_url('acme/revs', n)} in acme/revs." for n in (1, 2, 6)
+    ]
+    for number, why in {
+        3: "reviewed by me on this head",
+        4: "reviewed by me on this head",
+        5: "waiting on the author",
+        7: "waiting on the author",
+    }.items():
+        assert h.route_lines(pr_url("acme/revs", number)) == [f"{pr_url('acme/revs', number)} skip: {why}"]
+    assert [key for key in h.snapshot() if key.startswith("review-held:")] == [f"review-held:{pr_url('acme/revs', 7)}"]
+
+
+def test_azure_devops_waiting_on_the_author_is_reviewed_again_once_the_author_resolves_the_thread(h):
+    url = shop_url(1)
+    h.add_shop(review_only=True, review_prs=[ado_review(1)])
+    h.fake.az_threads[1] = my_open_thread()
+    h.write_state({f"review:{url}": [ado_sha(1)]})
+    assert h.run() == 0, h.out
+    assert h.all_launches() == []
+    assert h.snapshot() == {f"review-held:{url}": []}
+    h.fake.az_threads[1] = threads_answer(thread(1, [comment(11, ME)], status="fixed"))
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == [f"review-{SHOP_REPO}"]
+    assert h.snapshot() == {f"review:{url}": [ado_sha(1)]}
+
+
+def test_azure_devops_threads_that_are_not_waiting_on_the_author_leave_the_routing_as_it_was_and_write_no_held_key(h):
+    answers = {
+        1: [thread(1, [comment(11, REV_A), comment(12, ME)])],
+        2: [],
+        3: [thread(1, [comment(11, ME), comment(12, REV_A)])],
+        4: [thread(1, [comment(11, ME)], status="fixed")],
+        5: [thread(1, [comment(11, BUILD_BOT), comment(12, ME)])],
+        6: [thread(1, [comment(11, ME)])],
+    }
+    h.add_shop(review_only=True, review_prs=[ado_review(number) for number in answers])
+    for number, found in answers.items():
+        h.fake.az_threads[number] = threads_answer(*found)
+    assert h.run() == 0, h.out
+    assert urls_in(h.fake.kickoffs[f"review-{SHOP_REPO}"]) == [
+        f"Review {shop_url(n)} in {SHOP_NAME}." for n in (1, 2, 3, 4, 5)
+    ]
+    assert h.route_lines(shop_url(6)) == [f"{shop_url(6)} skip: waiting on the author"]
+    assert [key for key in h.snapshot() if key.startswith("review-held:")] == [f"review-held:{shop_url(6)}"]
 
 
 def test_the_tests_and_sources_name_no_real_org_repo_or_person():

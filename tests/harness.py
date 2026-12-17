@@ -127,7 +127,25 @@ def pr_node(
     }
 
 
-def review_node(number, repo="acme/revs", *, draft=False, author="rev-a", reviews=(), fork=None):
+def review_thread(resolved, first, last):
+    return {
+        "isResolved": resolved,
+        "first": {"nodes": [{"author": author_of(first)}]},
+        "last": {"nodes": [{"author": author_of(last)}]},
+    }
+
+
+def review_node(
+    number,
+    repo="acme/revs",
+    *,
+    draft=False,
+    author="rev-a",
+    reviews=(),
+    fork=None,
+    review_threads=(),
+    more_threads=False,
+):
     return {
         "url": pr_url(repo, number),
         "number": number,
@@ -137,6 +155,10 @@ def review_node(number, repo="acme/revs", *, draft=False, author="rev-a", review
         "isCrossRepository": fork is not None,
         "headRepository": {"nameWithOwner": fork or repo},
         "author": author_of(author),
+        "reviewThreads": {
+            "pageInfo": {"hasNextPage": more_threads},
+            "nodes": [review_thread(*found) for found in review_threads],
+        },
         "reviews": {
             "pageInfo": {"hasPreviousPage": False},
             "nodes": [
