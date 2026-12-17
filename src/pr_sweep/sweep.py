@@ -313,6 +313,7 @@ def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
         for review in due:
             ctx.state[f"review:{review.url}"] = [review.sha]
             ctx.state.pop(f"review-wait:{review.url}", None)
+            ctx.state.pop(f"review-held:{review.url}", None)
         ctx.state[lines_key(profile)] = [
             *ctx.state.get(lines_key(profile), []),
             *(f"{review.url}: opened a review session" for review in due),
@@ -323,14 +324,28 @@ def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
         ctx.fail(f"{repo.name} {error}")
 
 
+def mark_held(ctx: Context, repo: Repo, reviews: list[Review]) -> None:
+    fresh = [review for review in reviews if review.held and f"review-held:{review.url}" not in ctx.state]
+    if ctx.cfg.dry_run or not fresh:
+        return
+    for review in fresh:
+        ctx.state[f"review-held:{review.url}"] = []
+        ctx.state.pop(f"review:{review.url}", None)
+    try:
+        save_state(ctx.state_dir, ctx.state)
+    except Failed as error:
+        ctx.fail(f"{repo.name}: {error}")
+
+
 def review_repo(ctx: Context, repo: Repo) -> None:
     listing = list_repo(ctx, repo, mine=False)
     if listing is None:
         return
     reviews, _, failed = listing
-    prune_repo(ctx, repo, [*(review.url for review in reviews), *failed], ("review:", "review-wait:"))
+    prune_repo(ctx, repo, [*(review.url for review in reviews), *failed], ("review:", "review-wait:", "review-held:"))
     if not reviews and not failed:
         ctx.say(f"{repo.name}: no PRs to review")
+    mark_held(ctx, repo, reviews)
     for review in reviews:
         if review.skip:
             ctx.say(f"{review.url} skip: {review.skip}")

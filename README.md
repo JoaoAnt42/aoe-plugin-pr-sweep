@@ -48,7 +48,7 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `dry_run` | on | Computes everything and lists what it would do, but launches nothing and records nothing as sent. |
 | `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
 | `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
-| `ignore_logins` | `*[bot]` | Logins whose comments need no action. |
+| `ignore_logins` | `*[bot]` | Logins whose comments need no action. Globs on the plain login: GitHub App logins have no `[bot]` suffix, so list them as `coderabbitai`. See below. |
 | `gh_path` | `gh` | The `gh` executable to run. |
 | `gate` | empty | A shell command run with `sh -c` before each run. While it says no, the run is a dry run. See [Gate](#gate). |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
@@ -74,7 +74,19 @@ Text in a prompt other than `{url}`, `{repo}` and `{items}` is sent as typed.
 
 The host, the Azure DevOps organization and the project come from the checkout's `origin` remote. A repository item with a missing field, a path that isn't a git checkout, or an `origin` that doesn't name `repo` fails alone. The run reports why, and the other repositories still run.
 
-`ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`.
+`ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`. On GitHub, GraphQL returns GitHub App logins with no `[bot]` suffix (`coderabbitai`, not `coderabbitai[bot]`), so `*[bot]` doesn't match their comments. List those apps by their plain login.
+
+### Bot review threads
+
+Bot threads don't block Ready to merge. They're still sent to the receive session, once: on GitHub as `unresolved review thread by <login> (bot)`, on Azure DevOps as `thread by <name>`.
+
+A thread counts as opened by a bot when its first comment is by:
+
+- A GitHub bot account (`__typename: Bot`, which is every GitHub App), whatever `ignore_logins` says.
+- A login that matches `ignore_logins`.
+- The organization's build service, on Azure DevOps.
+
+If a person other than you replies in the thread, it blocks again and is sent again, marked `(bot, a person replied)` on GitHub. Top-level comments and reviews by bots still reach the receive session unless their login is in `ignore_logins`.
 
 ### `gh_path`
 

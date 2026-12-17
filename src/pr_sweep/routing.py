@@ -3,11 +3,11 @@ from pathlib import Path
 from typing import Any
 
 from pr_sweep.errors import Failed
-from pr_sweep.models import Item, Note, Pr, Review
+from pr_sweep.models import Item, Note, Pr, Review, Thread
 from pr_sweep.providers import is_bot
 
 BAD_CHECKS = ("FAILURE", "ERROR")
-URL_PREFIXES = ("review:", "review-wait:")
+URL_PREFIXES = ("review:", "review-wait:", "review-held:")
 
 
 def _fresh_notes(pr: Pr, account: str, ignore_logins: list[str]) -> list[Note]:
@@ -22,6 +22,12 @@ def _fresh_notes(pr: Pr, account: str, ignore_logins: list[str]) -> list[Note]:
     ]
 
 
+def _thread_note(thread: Thread) -> str:
+    if not thread.blocking:
+        return " (bot)"
+    return " (bot, a person replied)" if thread.item_id != thread.id else ""
+
+
 def feedback(pr: Pr, account: str, ignore_logins: list[str]) -> tuple[list[Item], list[str]]:
     fresh = _fresh_notes(pr, account, ignore_logins)
     items: dict[str, Item] = {}
@@ -34,7 +40,7 @@ def feedback(pr: Pr, account: str, ignore_logins: list[str]) -> tuple[list[Item]
             add(item.id, item.text)
     else:
         for thread in pr.threads:
-            add(thread, "unresolved review thread")
+            add(thread.item_id, f"unresolved review thread by {thread.author}{_thread_note(thread)}")
         if pr.decision == "CHANGES_REQUESTED":
             asked = [note for note in pr.notes if note.state == "CHANGES_REQUESTED"]
             if asked:
@@ -57,7 +63,7 @@ def _waiting_for(pr: Pr, commenters: list[str], *, was_ready: bool) -> str | Non
         (pr.rollup != "SUCCESS", f"checks {(pr.rollup or 'none').lower()}"),
         (unknown and not was_ready, "mergeability unknown"),
         (not unknown and pr.mergeable != "MERGEABLE", f"not mergeable ({pr.mergeable})"),
-        (bool(pr.threads), "unresolved threads"),
+        (any(thread.blocking for thread in pr.threads), "unresolved threads"),
         (bool(commenters), f"comments since last push (by {', '.join(commenters)})"),
     )
     return next((reason for failed, reason in gates if failed), None)
@@ -84,6 +90,8 @@ def route(  # noqa: PLR0913, PLR0917
 
 
 def review_due(review: Review, state: dict[str, list[str]]) -> bool:
+    if f"review-held:{review.url}" in state and review.skip in (None, "reviewed by me on this head"):
+        return True
     saved = state.get(f"review:{review.url}")
     return review.skip is None and (not saved or review.sha != saved[0])
 

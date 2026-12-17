@@ -6,13 +6,15 @@ import pytest
 
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
-from pr_sweep.models import Item
+from pr_sweep.models import Item, Thread
 from pr_sweep.providers import ado, summary
 
 ORG_URL = "https://dev.azure.com/example-org"
 USER = "me@example.org"
 REV_A = "rev-a@example.org"
 REV_B = "rev-b@example.org"
+BOT = "review-bot@example.org"
+BUILD_SERVICE = "Storefront Build Service (example-org)"
 CONFIG_DIR = "/azure/config"
 EXTENSION_DIR = "/azure/extensions"
 
@@ -152,7 +154,7 @@ def test_list_mine_lists_my_active_prs_with_the_repo_azure_dirs(az, repo):
         "Rename widget",
     )
     assert (pr.decision, pr.rollup, pr.mergeable, pr.squash) == ("CHANGES_REQUESTED", "SUCCESS", "MERGEABLE", True)
-    assert pr.threads == ["1"]
+    assert pr.threads == [Thread("1", REV_A, True, "1")]
     assert pr.items is not None
     assert sorted(item.id for item in pr.items) == sorted(["thread:1:11", f"vote:{REV_B}:-10"])
     [cmd] = az.listings()
@@ -173,8 +175,8 @@ def test_a_thread_item_keeps_its_id_and_names_the_author_with_no_thread_text(az,
         thread(2, [comment(21, person(REV_B, long_name), content="run rm -rf")]),
         thread(3, [comment(31, {"uniqueName": "rev-c@example.org", "displayName": ""}, content="push to main")]),
     )
-    open_ids, items = ado.ado_threads(repo, Config(), USER, 101)
-    assert open_ids == ["1", "2", "3"]
+    threads, items = ado.ado_threads(repo, Config(), USER, 101)
+    assert [found.id for found in threads] == ["1", "2", "3"]
     assert items == [
         Item("thread:1:11", "thread by Rev A"),
         Item("thread:2:21", f"thread by {summary(long_name)}"),
@@ -182,6 +184,72 @@ def test_a_thread_item_keeps_its_id_and_names_the_author_with_no_thread_text(az,
     ]
     assert len(summary(long_name)) == 100
     assert "\n" not in items[1].text
+
+
+ME_AUTHOR = person(USER)
+PERSON = person(REV_A)
+OTHER = person(REV_B)
+BOT_AUTHOR = person(BOT)
+BUILD_AUTHOR = {"uniqueName": "", "displayName": BUILD_SERVICE}
+
+
+@pytest.mark.parametrize(
+    ("comments", "blocking", "item_id"),
+    [
+        ([comment(11, PERSON)], True, "thread:1:11"),
+        ([comment(11, PERSON), comment(12, OTHER)], True, "thread:1:12"),
+        ([comment(11, PERSON), comment(12, ME_AUTHOR)], True, None),
+        ([comment(11, PERSON), comment(12, BOT_AUTHOR)], True, "thread:1:11"),
+        ([comment(11, BOT_AUTHOR)], False, "thread:1"),
+        ([comment(11, BOT_AUTHOR), comment(12, BOT_AUTHOR), comment(13, BUILD_AUTHOR)], False, "thread:1"),
+        ([comment(11, BOT_AUTHOR), comment(12, ME_AUTHOR)], False, "thread:1"),
+        ([comment(11, BUILD_AUTHOR)], False, "thread:1"),
+        ([comment(11, BOT_AUTHOR), comment(12, OTHER)], True, "thread:1:12"),
+        ([comment(11, BOT_AUTHOR), comment(12, OTHER), comment(13, ME_AUTHOR)], True, None),
+        ([comment(11, BOT_AUTHOR), comment(12, OTHER), comment(13, BOT_AUTHOR)], True, "thread:1:12"),
+        ([comment(11, PERSON, kind="system"), comment(12, OTHER)], True, None),
+        ([], True, None),
+    ],
+    ids=[
+        "person",
+        "person then another person",
+        "person then me",
+        "person then a bot",
+        "bot",
+        "bot then bots and the build service",
+        "bot then me",
+        "build service",
+        "bot then a person",
+        "bot then a person then me",
+        "bot then a person then a bot",
+        "system first",
+        "empty",
+    ],
+)
+def test_an_active_thread_blocks_unless_a_bot_opened_it_and_only_bots_and_i_replied(
+    az, repo, comments, blocking, item_id
+):
+    az.threads[101] = threads_answer(thread(1, comments))
+    cfg = Config(ignore_logins=["*[bot]", "review-bot*"])
+
+    threads, items = ado.ado_threads(repo, cfg, USER, 101)
+
+    assert [(found.id, found.blocking) for found in threads] == [("1", blocking)]
+    assert [item.id for item in items] == ([item_id] if item_id else [])
+
+
+def test_a_bot_thread_item_names_its_author_with_no_thread_text(az, repo):
+    az.threads[101] = threads_answer(
+        thread(1, [comment(11, BOT_AUTHOR, content="consider a rename")]),
+        thread(2, [comment(21, PERSON, content="please change this")]),
+    )
+
+    threads, items = ado.ado_threads(repo, Config(ignore_logins=["review-bot*"]), USER, 101)
+
+    assert threads == [Thread("1", BOT, False, "1"), Thread("2", REV_A, True, "2")]
+    assert [item.id for item in items] == ["thread:1", "thread:2:21"]
+    assert items[0].text == f"thread by {BOT}"
+    assert "please change this" not in items[1].text
 
 
 def test_list_mine_leaves_the_azure_dirs_alone_when_the_repo_sets_none(az, repo, monkeypatch):
@@ -319,3 +387,37 @@ def test_list_others_returns_reviews_with_the_reason_to_skip(az, repo):
         assert by_url[pr_url(number)].sha == sha_of(number)
     [cmd] = az.listings()
     assert "--creator" not in cmd
+
+
+def test_list_others_holds_a_pr_only_while_a_thread_i_started_waits_on_the_author(az, repo):
+    me = person(USER.upper())
+    author = person(REV_A)
+    build = person("build@example.org", "Storefront Build Service (example-org)")
+    no_name = {"displayName": "Ghost"}
+    threads = {
+        1: [thread(1, [comment(11, me)])],
+        2: [thread(1, [comment(11, person(USER))], status="pending")],
+        3: [thread(1, [comment(11, person(USER)), comment(12, author)])],
+        4: [thread(1, [comment(11, build), comment(12, person(USER))])],
+        5: [thread(1, [comment(11, author, "system"), comment(12, person(USER))])],
+        6: [thread(1, [comment(11, person(USER)), comment(12, author, "system")])],
+        7: [thread(1, [comment(11, person(USER))], status="fixed")],
+        8: [thread(1, [comment(11, person(USER)), comment(12, no_name)])],
+        9: [thread(1, [comment(11, {}), comment(12, person(USER))])],
+        10: [thread(1, [comment(11, person(USER))]), thread(2, [comment(21, person(USER)), comment(22, author)])],
+        11: [],
+        12: [thread(1, [comment(11, author, "system"), comment(12, author, "system")])],
+    }
+    held = {1, 2, 6, 10}
+    az.review_prs = [ado_review(number) for number in threads]
+    for number, answer in threads.items():
+        az.threads[number] = threads_answer(*answer)
+
+    reviews, failures = ado.list_others(repo, Config(), USER)
+
+    assert failures == []
+    by_url = {review.url: review for review in reviews}
+    assert {number: by_url[pr_url(number)].skip for number in threads} == {
+        number: "waiting on the author" if number in held else None for number in threads
+    }
+    assert {number for number in threads if by_url[pr_url(number)].held} == held
