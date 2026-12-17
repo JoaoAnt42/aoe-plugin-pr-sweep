@@ -94,7 +94,7 @@ If a wrapper around `gh` rewrites `GH_TOKEN` (for example one that picks an acco
 
 ### Gate
 
-Every launch and message spends quota. `launch_cap` limits how many a run makes. The gate limits when. Use it to hold launches outside work hours, or while you're near a usage limit.
+Every launch and message spends quota. `launch_cap` limits how many new sessions a run opens. The gate limits when. Use it to hold launches outside work hours, or while you're near a usage limit.
 
 - It runs once per run, Run now included, with a 10 second timeout. It doesn't run when `dry_run` is on.
 - Exit 0: the run goes on as normal.
@@ -169,6 +169,53 @@ aoe plugin call io.github.joaoant42.pr-sweep run_now
 It replies `{"accepted": true}` at once and the run happens after. The web dashboard's home pane has a Run now button that does the same.
 
 Status shows in the PR Sweep home pane on the web overview (last run, next run, the last run's lines). The inbox session's row shows `last HH:MM · next HH:MM`. The next run time is saved in `status.json`, so a restart keeps the schedule.
+
+## How a run decides
+
+This covers your own PRs (`sweep`). Other people's PRs due for review (`review`) go to one review session per repository instead.
+
+With `dry_run` off, a run checks the [gate](#gate) first. While the gate is closed, the run is a [dry run](#dry-run): it decides what each PR needs but sends nothing.
+
+For each of your open PRs (drafts are skipped), a run collects these items:
+
+- every unresolved review thread. Threads opened by bots are sent but don't block Ready (see [Bot review threads](#bot-review-threads))
+- a `CHANGES_REQUESTED` review decision (on Azure DevOps, each negative vote)
+- comments and reviews since the head commit, except approvals, your own, empty ones and those by logins in `ignore_logins`. Comments by bots are sent but don't block Ready
+- a merge conflict, keyed by head sha
+- red CI, keyed by head sha
+
+On Azure DevOps, a thread is sent when someone other than you commented last in it, and again on each new reply by a person. A thread whose last comment is yours still blocks Ready. Comments outside threads aren't collected.
+
+Items already sent aren't sent again. Then:
+
+| What the PR has | What the run does |
+|---|---|
+| New items | Sends them to the PR's live session, or opens one |
+| Only a new red CI, after `ci_rounds` CI rounds | Tells the inbox, once per red head, that it needs you |
+| Nothing new, but it isn't ready | Waits. Only the home pane shows why |
+| Approved, green, mergeable, no blocking threads, no comments by people since the head commit | Lists it as ready to merge |
+
+A PR only becomes ready once its blocking threads are resolved. Replying to a thread isn't enough.
+
+### Example
+
+You have 10 open PRs in one profile and no live sessions: 3 have comments and no approval, 2 are approved with no comments, 5 have red CI.
+
+First run:
+
+- 8 PRs need a receive session, but `launch_cap` is 5. The first 5 in listing order get one. The other 3 show `defer <url>: launch cap` in the home pane and aren't recorded.
+- The 2 approved PRs go on the ready list if their CI is green and GitHub reports them mergeable. If mergeability is still `UNKNOWN`, they wait until a run sees it, usually the next one.
+- The inbox gets 5 receive lines and the ready list.
+
+Second run, one `frequency_minutes` later (20 by default):
+
+- The 3 deferred PRs get their sessions.
+- If a session pushed a fix and CI is red on the new head, the new red CI goes to that live session. Live sessions don't count toward `launch_cap`.
+- The inbox gets a line for each PR sent: the 3 new sessions and any message to a live session. It gets the ready list again only if the list changed.
+
+Later runs:
+
+- Each new red head is one CI round. After 3 (`ci_rounds`), each new red head goes to the inbox as needing you, once per head, and isn't sent to the session. New comments on that PR still go to its session.
 
 ## How sessions are launched
 
