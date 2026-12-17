@@ -1,0 +1,283 @@
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from pr_sweep.config import Config, Repo
+from pr_sweep.errors import Failed
+from pr_sweep.providers import ado
+
+ORG_URL = "https://dev.azure.com/example-org"
+USER = "me@example.org"
+REV_A = "rev-a@example.org"
+REV_B = "rev-b@example.org"
+CONFIG_DIR = "/azure/config"
+EXTENSION_DIR = "/azure/extensions"
+
+
+def pr_url(number):
+    return f"{ORG_URL}/Shop/_git/storefront/pullrequest/{number}"
+
+
+def sha_of(number):
+    return f"{number:03x}0" * 10
+
+
+def person(unique, display=None):
+    return {"uniqueName": unique, "displayName": display or unique}
+
+
+def reviewer(unique, vote):
+    return {**person(unique), "vote": vote}
+
+
+def ado_pr(number, *, draft=False, merge="succeeded", reviewers=(), creator=USER):
+    return {
+        "pullRequestId": number,
+        "isDraft": draft,
+        "title": "Rename widget",
+        "status": "active",
+        "sourceRefName": f"refs/heads/feat/ado-{number}",
+        "targetRefName": "refs/heads/main",
+        "lastMergeSourceCommit": {"commitId": sha_of(number)},
+        "mergeStatus": merge,
+        "reviewers": list(reviewers),
+        "createdBy": person(creator),
+    }
+
+
+def ado_review(number, **kwargs):
+    return ado_pr(number, **{"creator": "dev-x@example.org", **kwargs})
+
+
+def comment(cid, author, kind="text", content="please change this"):
+    return {"id": cid, "commentType": kind, "author": author, "content": content}
+
+
+def thread(tid, comments, status="active"):
+    return {"id": tid, "status": status, "isDeleted": False, "comments": list(comments)}
+
+
+def threads_answer(*threads):
+    return {"count": len(threads), "value": list(threads)}
+
+
+def policy(kind, status, settings=None):
+    return {"status": status, "configuration": {
+        "isEnabled": True, "isDeleted": False, "type": {"displayName": kind}, "settings": settings or {}}}
+
+
+def option(cmd, name):
+    return cmd[cmd.index(name) + 1] if name in cmd else None
+
+
+class FakeAz:
+    def __init__(self):
+        self.calls = []
+        self.prs = []
+        self.review_prs = []
+        self.policies = {}
+        self.threads = {}
+
+    def __call__(self, cmd, env=None, cwd=None, timeout=60):
+        self.calls.append((list(cmd), env))
+        answer = None
+        if cmd[:3] == ["az", "account", "show"]:
+            return subprocess.CompletedProcess(cmd, 0, USER + "\n", "")
+        if cmd[:4] == ["az", "repos", "pr", "list"]:
+            answer = self.prs if "--creator" in cmd else self.review_prs
+        elif cmd[:5] == ["az", "repos", "pr", "policy", "list"]:
+            answer = self.policies.get(int(option(cmd, "--id")), [])
+        elif cmd[:3] == ["az", "devops", "invoke"]:
+            number = next(int(part.split("=")[1]) for part in cmd if part.startswith("pullRequestId="))
+            answer = self.threads.get(number, threads_answer())
+        if answer is None:
+            return subprocess.CompletedProcess(cmd, 127, "", "unexpected command")
+        return subprocess.CompletedProcess(cmd, 0, answer if isinstance(answer, str) else json.dumps(answer), "")
+
+    def listings(self):
+        return [cmd for cmd, _ in self.calls if cmd[:4] == ["az", "repos", "pr", "list"]]
+
+
+@pytest.fixture
+def az(monkeypatch):
+    fake = FakeAz()
+    monkeypatch.setattr(ado, "run", fake)
+    return fake
+
+
+@pytest.fixture
+def repo():
+    return Repo(
+        repo="Shop/storefront", path=Path("/work/storefront"), profile="work", host="ado",
+        name="Shop/storefront", org_url=ORG_URL, project="Shop",
+        azure_config_dir=CONFIG_DIR, azure_extension_dir=EXTENSION_DIR,
+    )
+
+
+def test_list_mine_lists_my_active_prs_with_the_repo_azure_dirs(az, repo):
+    az.prs = [ado_pr(101, reviewers=[reviewer(REV_B, -10)]), ado_pr(102, draft=True)]
+    az.threads[101] = threads_answer(thread(1, [comment(11, person(REV_A))]))
+    az.policies[101] = [
+        policy("Build", "approved"),
+        policy("Require a merge strategy", "approved", {"allowSquash": True}),
+    ]
+
+    prs, failures, drafts = ado.list_mine(repo, Config())
+
+    assert failures == []
+    assert drafts == [pr_url(102)]
+    assert len(prs) == 1
+    pr = prs[0]
+    assert (pr.url, pr.number, pr.sha, pr.branch, pr.title) == (
+        pr_url(101), 101, sha_of(101), "feat/ado-101", "Rename widget")
+    assert (pr.decision, pr.rollup, pr.mergeable, pr.squash) == ("CHANGES_REQUESTED", "SUCCESS", "MERGEABLE", True)
+    assert pr.threads == ["1"]
+    assert pr.items is not None
+    assert sorted(item.id for item in pr.items) == sorted(["thread:1:11", f"vote:{REV_B}:-10"])
+    [cmd] = az.listings()
+    assert option(cmd, "--creator") == USER
+    assert option(cmd, "--status") == "active"
+    assert option(cmd, "--organization") == ORG_URL
+    assert option(cmd, "--project") == "Shop"
+    assert option(cmd, "--repository") == "storefront"
+    for _, env in az.calls:
+        assert env["AZURE_CONFIG_DIR"] == CONFIG_DIR
+        assert env["AZURE_EXTENSION_DIR"] == EXTENSION_DIR
+
+
+def test_list_mine_leaves_the_azure_dirs_alone_when_the_repo_sets_none(az, repo, monkeypatch):
+    monkeypatch.delenv("AZURE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("AZURE_EXTENSION_DIR", raising=False)
+    repo.azure_config_dir = ""
+    repo.azure_extension_dir = ""
+    az.prs = [ado_pr(101)]
+
+    prs, _, _ = ado.list_mine(repo, Config())
+
+    assert len(prs) == 1
+    for _, env in az.calls:
+        assert "AZURE_CONFIG_DIR" not in env
+        assert "AZURE_EXTENSION_DIR" not in env
+
+
+def test_an_empty_pr_list_lists_nothing(az, repo):
+    az.prs = []
+
+    assert ado.list_mine(repo, Config()) == ([], [], [])
+    assert len(az.listings()) == 1
+
+
+def test_an_az_answer_that_is_not_json_fails_the_repo(az, repo):
+    az.prs = "<html>sign in</html>"
+
+    with pytest.raises(Failed):
+        ado.list_mine(repo, Config())
+
+
+def without(*path):
+    def change(pr):
+        target = pr
+        for key in path[:-1]:
+            target = target[key]
+        del target[path[-1]]
+    return change
+
+
+@pytest.mark.parametrize(
+    "break_pr",
+    [
+        without("lastMergeSourceCommit", "commitId"),
+        without("sourceRefName"),
+        without("title"),
+        without("reviewers"),
+    ],
+    ids=["no commit id", "no sourceRefName", "no title", "no reviewers"],
+)
+def test_a_pr_missing_a_field_fails_only_that_pr(az, repo, break_pr):
+    bad = ado_pr(301)
+    break_pr(bad)
+    az.prs = [bad, ado_pr(302)]
+
+    prs, failures, drafts = ado.list_mine(repo, Config())
+
+    assert [pr.url for pr in prs] == [pr_url(302)]
+    assert len(failures) == 1
+    assert pr_url(301) in failures[0]
+    assert drafts == []
+
+
+def test_a_pr_without_an_id_fails_only_that_pr(az, repo):
+    bad = ado_pr(301)
+    del bad["pullRequestId"]
+    az.prs = [bad, ado_pr(302)]
+
+    prs, failures, _ = ado.list_mine(repo, Config())
+
+    assert [pr.url for pr in prs] == [pr_url(302)]
+    assert len(failures) == 1
+
+
+def test_a_threads_answer_without_value_fails_only_that_pr(az, repo):
+    az.prs = [ado_pr(301), ado_pr(302)]
+    az.threads[301] = {"count": 0}
+
+    prs, failures, _ = ado.list_mine(repo, Config())
+
+    assert [pr.url for pr in prs] == [pr_url(302)]
+    assert len(failures) == 1
+    assert pr_url(301) in failures[0]
+
+
+@pytest.mark.parametrize(
+    ("merge", "mergeable"),
+    [("succeeded", "MERGEABLE"), ("conflicts", "CONFLICTING"), (None, "UNKNOWN")],
+    ids=["succeeded", "conflicts", "missing"],
+)
+def test_the_merge_status_maps_to_mergeable_and_a_missing_one_is_unknown(az, repo, merge, mergeable):
+    pr = ado_pr(101)
+    del pr["mergeStatus"]
+    if merge is not None:
+        pr["mergeStatus"] = merge
+    az.prs = [pr]
+
+    prs, failures, _ = ado.list_mine(repo, Config())
+
+    assert failures == []
+    assert [p.mergeable for p in prs] == [mergeable]
+
+
+def test_list_others_returns_reviews_with_the_reason_to_skip(az, repo):
+    me = USER.upper()
+    skipped = {
+        1: (dict(draft=True), "draft"),
+        2: (dict(creator=me), "mine"),
+        3: (dict(creator="review-bot"), "bot"),
+        4: (dict(creator="renovate[bot]"), "bot"),
+        5: (dict(reviewers=[reviewer(USER, 10)]), "approved by me"),
+        6: (dict(reviewers=[reviewer(me, 5)]), "approved by me"),
+        7: (dict(reviewers=[reviewer(REV_A, -5)]), "waiting on the author"),
+        8: (dict(reviewers=[reviewer(REV_A, 10), reviewer(REV_B, -10)]), "waiting on the author"),
+    }
+    offered = {
+        10: dict(),
+        11: dict(reviewers=[reviewer(REV_A, 10)]),
+        12: dict(reviewers=[reviewer(USER, 0)]),
+        13: dict(reviewers=[reviewer(USER, -5)]),
+    }
+    az.review_prs = [ado_review(n, **kwargs) for n, (kwargs, _) in skipped.items()]
+    az.review_prs += [ado_review(n, **kwargs) for n, kwargs in offered.items()]
+
+    reviews, failures = ado.list_others(repo, Config(ignore_logins=["*[bot]", "review-bot"]))
+
+    assert failures == []
+    by_url = {review.url: review for review in reviews}
+    assert set(by_url) == {pr_url(n) for n in [*skipped, *offered]}
+    for number, (_, why) in skipped.items():
+        assert by_url[pr_url(number)].skip == why
+    for number in offered:
+        assert by_url[pr_url(number)].skip is None
+        assert by_url[pr_url(number)].sha == sha_of(number)
+    [cmd] = az.listings()
+    assert "--creator" not in cmd
