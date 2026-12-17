@@ -1,0 +1,66 @@
+# PR Sweep -- an Agent of Empires plugin.
+#
+# Manifest schema: aoe-plugin-api/src/manifest.rs in agent-of-empires. The host
+# parses this strictly (deny_unknown_fields), so every key must match a field in
+# that schema. Field-by-field reference:
+# https://agent-of-empires.com/docs/api/plugin-api/
+
+id = "io.github.joaoant42.pr-sweep"
+name = "PR Sweep"
+version = "0.1.0"
+# Manifest schema / host API version. The host rejects a manifest whose
+# api_version it does not support.
+api_version = 38
+# Host-app compatibility range (a different axis from api_version). The host
+# refuses install/update outside this range. Requires api_version >= 4.
+aoe_version = ">=1.28.0, <2.0.0"
+description = "Sweeps your PRs on GitHub and Azure DevOps on a schedule and hands the ones that need you to aoe sessions."
+
+# Capability grants are prompted at install and pinned to the manifest hash.
+# Declare only what the worker actually uses. `runtime.worker` is required to run
+# any plugin code at all. Add more (net, session.read, notifications, ...) as the
+# worker grows; see the capability table in the plugin API reference.
+capabilities = ["runtime.worker"]
+
+# Commands the plugin contributes (palette / CLI), namespaced by the host as
+# plugin.io.github.joaoant42.pr-sweep.<id>. The command-id -> worker RPC mapping
+# is host convention; the worker answers a method ending in `.status`.
+[[commands]]
+id = "status"
+title = "PR Sweep: status"
+description = "Show the PR Sweep status summary."
+
+# A setting, rendered on the TUI and web settings surfaces and stored under
+# [plugins."io.github.joaoant42.pr-sweep".settings]. The worker reads it back at
+# runtime via the config.get host RPC.
+[[settings]]
+key = "enabled"
+label = "Enable PR Sweep"
+description = "Master toggle for the plugin's behavior."
+type = "boolean"
+default = true
+
+# A UI extension point. The host renders the slot; the worker pushes display
+# state through the ui.state.set host RPC. `pane` is a dockable tool-window in a
+# session's view.
+[[ui]]
+slot = "pane"
+id = "pr_sweep_pane"
+
+# Tier 1 worker: the executable the host spawns and supervises, speaking ndjson
+# JSON-RPC over stdio. The entrypoint MUST be plugin-relative so the daemon's
+# PATH never decides whether the worker launches. The build steps run in the
+# user's interactive shell at install/update, where PATH is reliable. They build
+# into .aoe-build/ (the host's BUILD_OUTPUT_DIR), which the host excludes from
+# the plugin tree hash. Scoped to posix.
+[runtime]
+kind = "command"
+command = [".aoe-build/venv/bin/pr-sweep-worker"]
+
+[[runtime.build]]
+command = ["python3", "-m", "venv", ".aoe-build/venv"]
+platforms = ["linux", "macos"]
+
+[[runtime.build]]
+command = [".aoe-build/venv/bin/pip", "install", "."]
+platforms = ["linux", "macos"]
