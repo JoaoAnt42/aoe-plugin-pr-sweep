@@ -12,8 +12,11 @@ from pr_sweep.sweep import RunResult
 
 PROVIDER_RUN_NOW = "provider.run_now"
 ACTION_RUN_NOW = "pr_sweep.run_now"
+PROVIDER_FOLLOWUPS_RUN_NOW = "provider.followups_run_now"
+ACTION_FOLLOWUPS_RUN_NOW = "pr_sweep.followups_run_now"
 SETTINGS_CHANGED = "plugin.settings.changed"
-SCHEDULER_METHODS = frozenset({PROVIDER_RUN_NOW, ACTION_RUN_NOW, SETTINGS_CHANGED})
+TITLE = "PR Sweep"
+PANE_ID = "pr_sweep_pane"
 INBOX_TITLE = "pr-sweep"
 STATUS_FILE = "status.json"
 NEVER = "never"
@@ -59,6 +62,10 @@ def _inline(job: Callable[[], None]) -> None:
     job()
 
 
+def _sweep_frequency(cfg: Config) -> int:
+    return cfg.frequency_minutes
+
+
 class Scheduler:
     def __init__(  # noqa: PLR0913
         self,
@@ -70,6 +77,13 @@ class Scheduler:
         *,
         stop: Callable[[], bool] = lambda: False,
         spawn: Callable[[Callable[[], None]], None] = _inline,
+        title: str = TITLE,
+        pane_id: str = PANE_ID,
+        status_file: str = STATUS_FILE,
+        frequency_of: Callable[[Config], int] = _sweep_frequency,
+        provider_call: str = PROVIDER_RUN_NOW,
+        run_action: str = ACTION_RUN_NOW,
+        row_title: str | None = INBOX_TITLE,
     ) -> None:
         self.host_call = host_call
         self.run_once = run_once
@@ -78,11 +92,18 @@ class Scheduler:
         self.state_dir = state_dir
         self.stop = stop
         self.spawn = spawn
+        self.title = title
+        self.pane_id = pane_id
+        self.status_file = status_file
+        self.frequency_of = frequency_of
+        self.provider_call = provider_call
+        self.run_action = run_action
+        self.row_title = row_title
         self.last_run_at: datetime | None = None
         self.next_run_at: datetime | None = None
         self.lines: list[str] = []
         self.error: str | None = None
-        self.frequency = timedelta(minutes=Config().frequency_minutes)
+        self.frequency = timedelta(minutes=frequency_of(Config()))
         self.run_pending = False
         self.running = False
         self._lock = threading.Lock()
@@ -115,7 +136,7 @@ class Scheduler:
         error: str | None = None
         try:
             cfg = self.load_config()
-            self.frequency = timedelta(minutes=cfg.frequency_minutes)
+            self.frequency = timedelta(minutes=self.frequency_of(cfg))
             lines = self.run_once(cfg, self.state_dir, self.stop).lines
         except NoHostReply:
             pass
@@ -131,7 +152,7 @@ class Scheduler:
                 self.last_run_at = self.clock()
                 self.next_run_at = self.last_run_at + self.frequency
         if recorded and error is not None:
-            self._notify("PR Sweep run failed", error)
+            self._notify(f"{self.title} run failed", error)
         if recorded:
             self._save_status()
         self._push()
@@ -142,7 +163,7 @@ class Scheduler:
 
     def on_settings_changed(self) -> None:
         try:
-            frequency = timedelta(minutes=self.load_config().frequency_minutes)
+            frequency = timedelta(minutes=self.frequency_of(self.load_config()))
         except NoHostReply:
             return
         with self._lock:
@@ -153,12 +174,12 @@ class Scheduler:
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
         method = message.get("method")
-        if method == PROVIDER_RUN_NOW:
+        if method == self.provider_call:
             self.request_run()
             if message.get("id") is None:
                 return None
             return result_response(message["id"], {"accepted": True})
-        if method == ACTION_RUN_NOW:
+        if method == self.run_action:
             self.request_run()
         elif method == SETTINGS_CHANGED:
             self.on_settings_changed()
@@ -169,7 +190,7 @@ class Scheduler:
 
     def _load_status(self) -> None:
         try:
-            saved = json.loads((self.state_dir / STATUS_FILE).read_text())
+            saved = json.loads((self.state_dir / self.status_file).read_text())
         except (OSError, ValueError):
             return
         if not isinstance(saved, dict):
@@ -182,7 +203,7 @@ class Scheduler:
         self.error = error if isinstance(error, str) else None
 
     def _save_status(self) -> None:
-        target = self.state_dir / STATUS_FILE
+        target = self.state_dir / self.status_file
         with self._lock:
             body = {
                 "last_run_at": self.last_run_at.isoformat() if self.last_run_at else None,
@@ -200,14 +221,15 @@ class Scheduler:
                 self.error = problem
             else:
                 return
-        self._notify("PR Sweep cannot save its status", problem)
+        self._notify(f"{self.title} cannot save its status", problem)
 
     def _push(self) -> None:
         self._push_pane()
-        self._push_row()
+        if self.row_title is not None:
+            self._push_row()
 
     def _push_pane(self) -> None:
-        blocks: list[dict[str, Any]] = [{"kind": "heading", "text": "PR Sweep"}]
+        blocks: list[dict[str, Any]] = [{"kind": "heading", "text": self.title}]
         if self.running:
             blocks.append({"kind": "note", "text": "Running now", "tone": "info"})
         if self.error:
@@ -220,16 +242,16 @@ class Scheduler:
             shown, hidden = _recent(self.lines)
             children = [{"kind": "note", "text": line} for line in shown]
             if hidden:
-                more = f"{hidden} earlier lines are in {self.state_dir / STATUS_FILE}"
+                more = f"{hidden} earlier lines are in {self.state_dir / self.status_file}"
                 children.insert(0, {"kind": "note", "text": more})
             blocks.append({"kind": "section", "title": "Last run", "children": children})
         if self.running:
             blocks.append({"kind": "action", "label": "Run now", "disabled": True})
         else:
-            blocks.append({"kind": "action", "label": "Run now", "method": ACTION_RUN_NOW, "variant": "primary"})
+            blocks.append({"kind": "action", "label": "Run now", "method": self.run_action, "variant": "primary"})
         self.host_call(
             "ui.state.set",
-            {"slot": "home-pane", "id": "pr_sweep_pane", "payload": {"title": "PR Sweep", "blocks": blocks}},
+            {"slot": "home-pane", "id": self.pane_id, "payload": {"title": self.title, "blocks": blocks}},
         )
 
     def _push_row(self) -> None:
@@ -239,7 +261,7 @@ class Scheduler:
             return
         text = f"last {_stamp(self.last_run_at, '%H:%M')} · next {_stamp(self.next_run_at, '%H:%M')}"
         for session in sessions:
-            if isinstance(session, dict) and session.get("title") == INBOX_TITLE:
+            if isinstance(session, dict) and session.get("title") == self.row_title:
                 self.host_call(
                     "ui.state.set",
                     {
