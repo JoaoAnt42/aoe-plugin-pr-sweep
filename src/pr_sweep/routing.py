@@ -1,10 +1,10 @@
-import fnmatch
 import json
 from pathlib import Path
 from typing import Any
 
 from pr_sweep.errors import Failed
-from pr_sweep.models import Item, Note, Pr
+from pr_sweep.models import Item, Note, Pr, Review
+from pr_sweep.providers import is_bot
 
 SUMMARY_WIDTH = 100
 BAD_CHECKS = ("FAILURE", "ERROR")
@@ -23,7 +23,7 @@ def _fresh_notes(pr: Pr, account: str, ignore_logins: list[str]) -> list[Note]:
         for note in pr.notes
         if note.state != "APPROVED"
         and note.author != account
-        and not any(fnmatch.fnmatchcase(note.author, pattern.replace("[", "[[]")) for pattern in ignore_logins)
+        and not is_bot(note.author, ignore_logins)
         and note.body.strip()
         and note.at > pr.committed
     ]
@@ -54,7 +54,7 @@ def feedback(pr: Pr, account: str, ignore_logins: list[str]) -> tuple[list[Item]
         add("conflict:" + pr.sha, f"merge conflict on {pr.sha[:7]}")
     if pr.rollup in BAD_CHECKS:
         add("ci:" + pr.sha, f"checks {pr.rollup.lower()} on {pr.sha[:7]}")
-    return list(items.values()), list(dict.fromkeys(note.author for note in fresh))
+    return list(items.values()), list(dict.fromkeys(note.author for note in fresh if note.person))
 
 
 def _waiting_for(pr: Pr, commenters: list[str], *, was_ready: bool) -> str | None:
@@ -90,8 +90,9 @@ def route(  # noqa: PLR0913, PLR0917
     return ("wait", waiting) if waiting else ("ready", None)
 
 
-def review_due(review: dict[str, Any], state: dict[str, list[str]]) -> bool:  # noqa: ARG001
-    return False
+def review_due(review: Review, state: dict[str, list[str]]) -> bool:
+    saved = state.get(f"review:{review.url}")
+    return review.skip is None and (not saved or review.sha != saved[0])
 
 
 def load_state(state_dir: Path) -> dict[str, list[str]]:
@@ -113,6 +114,7 @@ def save_state(state_dir: Path, state: dict[str, list[str]]) -> None:
     path = state_dir / "state.json"
     pending = path.with_name(path.name + ".tmp")
     try:
+        state_dir.mkdir(parents=True, exist_ok=True)
         pending.write_text(json.dumps(state, indent=2) + "\n")
         pending.replace(path)
     except OSError as error:

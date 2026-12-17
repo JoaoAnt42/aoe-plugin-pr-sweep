@@ -148,8 +148,8 @@ def pr_url(repo: Repo, node: Any) -> str | None:
     return f"{url_prefix(repo)}{number}" if type(number) is int else None
 
 
-def list_mine(repo: Repo, cfg: Config) -> tuple[list[Pr], list[str], list[str]]:
-    user = az_user(repo)
+def list_mine(repo: Repo, cfg: Config, user: str | None = None) -> tuple[list[Pr], list[str], list[str]]:
+    user = user or az_user(repo)
     listed = read_ado(repo, user)
     return collect(
         listed,
@@ -185,8 +185,8 @@ def read_ado_review(cfg: Config, user: str, node: Any, url: str) -> Review:
     return Review(url, sha, why)
 
 
-def list_others(repo: Repo, cfg: Config) -> tuple[list[Review], list[str]]:
-    user = az_user(repo)
+def list_others(repo: Repo, cfg: Config, user: str | None = None) -> tuple[list[Review], list[str]]:
+    user = user or az_user(repo)
     listed = read_ado(repo, None, REVIEW_LIMIT)
     reviews, failures, _ = collect(
         listed, lambda node: pr_url(repo, node), lambda node, url: read_ado_review(cfg, user, node, url or ""),

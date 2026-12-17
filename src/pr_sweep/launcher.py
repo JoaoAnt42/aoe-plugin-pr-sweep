@@ -21,6 +21,7 @@ class Ctx:
     created: int = 0
     state_dir: Path
     lines: list[str] = field(default_factory=list)
+    reason: str = ""
 
 
 def _reason(result: subprocess.CompletedProcess[str]) -> str:
@@ -30,7 +31,7 @@ def _reason(result: subprocess.CompletedProcess[str]) -> str:
 def _live_sessions(profile: str) -> list[dict[str, Any]]:
     result = run(["aoe", "list", "--json", "--all", "-p", profile])
     if result.returncode:
-        raise Failed(f"aoe list failed: {_reason(result)}")
+        raise Failed(_reason(result))
     try:
         return [item for item in json.loads(result.stdout) if item["state"] == "live" and item["profile"] == profile]
     except (ValueError, LookupError, TypeError):
@@ -44,6 +45,14 @@ def _titled(live: list[dict[str, Any]], title: str) -> str | None:
 
 def _is_review_title(title: str) -> bool:
     return title.startswith("review-") or title.split()[:1] == ["review"]
+
+
+def review_session_live(profile: str, path: Path) -> bool:
+    checkout = os.path.realpath(path)
+    return any(
+        item.get("path") and os.path.realpath(item["path"]) == checkout and _is_review_title(item["title"])
+        for item in _live_sessions(profile)
+    )
 
 
 def find_session(profile: str, title: str, path: Path) -> str | None:
@@ -61,7 +70,7 @@ def _git(repo: Repo, *args: str, env: dict[str, str] | None = None) -> subproces
     return run(["git", "-C", str(repo.path), *args], env=env)
 
 
-def _worktree_for(repo: Repo, pr: Pr) -> Path | None:
+def worktree_for(repo: Repo, pr: Pr) -> Path | None:
     result = _git(repo, "worktree", "list", "--porcelain")
     if result.returncode:
         raise Failed(f"git worktree list failed: {_reason(result)}")
@@ -80,8 +89,8 @@ def _remote_naming(repo: Repo, head_repo: str) -> str:
         raise Failed(f"git remote failed: {_reason(result)}")
     for line in result.stdout.splitlines():
         name, _, rest = line.partition("\t")
-        url, _, kind = rest.rpartition(" ")
-        parsed = parse_remote(url) if kind == "(fetch)" else None
+        url, _, tail = rest.partition(" ")
+        parsed = parse_remote(url) if tail.startswith("(fetch)") else None
         if parsed and parsed[1]["host"] == "github" and parsed[0].lower() == head_repo.lower():
             return name
     raise NoRemote(f"no remote of the checkout names {head_repo}")
@@ -102,8 +111,12 @@ def _fast_forward(repo: Repo, remote_name: str, branch: str, local: str) -> None
         raise Failed(f"local {branch} has diverged from {remote_name}/{branch}")
 
 
+def worktree_target(repo: Repo, pr: Pr) -> Path:
+    return Path(f"{repo.path}-worktrees/{pr.branch.replace('/', '-')}")
+
+
 def ensure_worktree(repo: Repo, pr: Pr) -> Path:
-    existing = _worktree_for(repo, pr)
+    existing = worktree_for(repo, pr)
     if existing:
         return existing
     if pr.head_repo == "":
@@ -118,8 +131,8 @@ def ensure_worktree(repo: Repo, pr: Pr) -> Path:
     if fetched.returncode:
         raise Failed(f"fetch failed: {_reason(fetched)}")
     local = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{pr.branch}")
-    target = f"{repo.path}-worktrees/{pr.branch.replace('/', '-')}"
-    start = [target, pr.branch]
+    target = worktree_target(repo, pr)
+    start = [str(target), pr.branch]
     if not local.returncode:
         if pr.head_repo:
             tracked = _git(repo, "config", "--get", f"branch.{pr.branch}.remote")
@@ -127,11 +140,11 @@ def ensure_worktree(repo: Repo, pr: Pr) -> Path:
                 raise Failed(f"local {pr.branch} does not track {remote}")
         _fast_forward(repo, remote, pr.branch, local.stdout.strip())
     elif pr.head_repo:
-        start = ["-b", pr.branch, target, f"{remote}/{pr.branch}"]
+        start = ["-b", pr.branch, str(target), f"{remote}/{pr.branch}"]
     added = _git(repo, "worktree", "add", *start)
     if added.returncode:
         raise Failed(f"worktree add failed: {_reason(added)}")
-    return Path(target)
+    return target
 
 
 def _kickoff_landed(profile: str, session_id: str, kickoff: Path) -> bool:
@@ -147,12 +160,14 @@ def _kickoff_landed(profile: str, session_id: str, kickoff: Path) -> bool:
         time.sleep(1)
 
 
-def deliver(profile: str, title: str, path: Path, text: str, ctx: Ctx) -> bool:
-    session_id = find_session(profile, title, path)
-    if session_id:
-        return run(["aoe", "send", "-p", profile, session_id, text]).returncode == 0
+def _refuse(ctx: Ctx, reason: str) -> bool:
+    ctx.reason = reason
+    return False
+
+
+def launch(profile: str, title: str, path: Path, text: str, ctx: Ctx) -> bool:
     if ctx.created >= ctx.launch_cap:
-        return False
+        return _refuse(ctx, "launch cap reached")
     kickoff = ctx.state_dir / f"{title}.md"
     try:
         kickoff.parent.mkdir(parents=True, exist_ok=True)
@@ -165,7 +180,19 @@ def deliver(profile: str, title: str, path: Path, text: str, ctx: Ctx) -> bool:
          "--trust-hooks", "--launch", "--prompt", prompt],
     )
     if added.returncode:
-        return False
+        return _refuse(ctx, f"launch failed: {_reason(added)}")
     ctx.created += 1
     created_id = _titled(_live_sessions(profile), title)
-    return created_id is not None and _kickoff_landed(profile, created_id, kickoff)
+    if created_id is None or not _kickoff_landed(profile, created_id, kickoff):
+        return _refuse(ctx, f"{kickoff.name} did not show in the new session")
+    return True
+
+
+def deliver(profile: str, title: str, path: Path, text: str, ctx: Ctx) -> bool:
+    session_id = find_session(profile, title, path)
+    if not session_id:
+        return launch(profile, title, path, text, ctx)
+    sent = run(["aoe", "send", "-p", profile, session_id, text])
+    if sent.returncode:
+        return _refuse(ctx, f"launch failed: {_reason(sent)}")
+    return True

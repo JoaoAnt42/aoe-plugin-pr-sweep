@@ -118,8 +118,8 @@ def github_url(node: Any) -> str | None:
     return node["url"] if isinstance(node, dict) and isinstance(node.get("url"), str) else None
 
 
-def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str) -> list[Any]:
-    token = gh_token(repo, cfg)
+def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str | None = None) -> list[Any]:
+    token = token or gh_token(repo, cfg)
     search = f"repo:{repo.name} is:pr is:open {qualifier}{repo.gh_account}"
     result = run(
         [cfg.gh_path, "api", "graphql", "-f", f"query={query}", "-f", f"q={search}"], env=gh_env(token),
@@ -138,8 +138,8 @@ def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str) -> list[An
         raise Failed(unexpected(error)) from None
 
 
-def list_mine(repo: Repo, cfg: Config) -> tuple[list[Pr], list[str], list[str]]:
-    nodes = search_nodes(repo, cfg, SEARCH_QUERY, "author:")
+def list_mine(repo: Repo, cfg: Config, token: str | None = None) -> tuple[list[Pr], list[str], list[str]]:
+    nodes = search_nodes(repo, cfg, SEARCH_QUERY, "author:", token)
     return collect(nodes, github_url, lambda node, _: None if typed(node, bool, "isDraft") else read_pr(node))
 
 
@@ -204,7 +204,7 @@ def read_review(repo: Repo, cfg: Config, node: Any) -> Review:
     return Review(url, sha, skip)
 
 
-def list_others(repo: Repo, cfg: Config) -> tuple[list[Review], list[str]]:
-    nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:")
+def list_others(repo: Repo, cfg: Config, token: str | None = None) -> tuple[list[Review], list[str]]:
+    nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:", token)
     reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, node))
     return reviews, failures
