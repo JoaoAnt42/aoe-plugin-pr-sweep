@@ -2,8 +2,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from pr_sweep.models import Item, Note, Pr
-from pr_sweep.routing import feedback, route
+from pr_sweep.models import Item, Note, Pr, Review
+from pr_sweep.routing import URL_PREFIXES, feedback, review_due, route
 
 ME = "me-dev"
 HEAD = "ab" * 20
@@ -157,3 +157,46 @@ def test_my_own_comment_needs_no_action_whatever_the_case_of_my_login():
     items, commenters = feedback(make_pr(notes=[note("c-mine", author="Me-Dev")]), ME, IGNORE)
     assert items == []
     assert commenters == []
+
+
+REVIEW_URL = "https://dev.azure.com/acme/proj/_git/widgets/pullrequest/7"
+OLD_HEAD = "cd" * 20
+
+
+@pytest.mark.parametrize(
+    ("skip", "saved", "held_key", "due"),
+    [
+        (None, [HEAD], True, True),
+        ("reviewed by me on this head", [HEAD], True, True),
+        (None, [HEAD], False, False),
+        (None, [OLD_HEAD], False, True),
+        (None, None, False, True),
+        ("reviewed by me on this head", [HEAD], False, False),
+        ("waiting on the author", [OLD_HEAD], True, False),
+        ("approved by me", [OLD_HEAD], True, False),
+        ("draft", None, True, False),
+    ],
+)
+def test_a_review_is_due_on_a_new_head_or_once_the_author_answers_a_held_one(skip, saved, held_key, due):
+    state = {}
+    if saved is not None:
+        state[f"review:{REVIEW_URL}"] = saved
+    if held_key:
+        state[f"review-held:{REVIEW_URL}"] = []
+    assert review_due(Review(REVIEW_URL, HEAD, skip), state) is due
+
+
+@pytest.mark.parametrize("held_key", [False, True])
+def test_a_held_review_is_never_due(held_key):
+    state = {f"review-held:{REVIEW_URL}": []} if held_key else {}
+    review = Review(REVIEW_URL, HEAD, "waiting on the author", held=True)
+    assert review_due(review, state) is False
+
+
+def test_a_review_is_not_held_unless_said_so():
+    assert Review(REVIEW_URL, HEAD, None).held is False
+
+
+def test_the_review_held_key_is_pruned_with_the_other_review_keys():
+    assert "review-held:" in URL_PREFIXES
+    assert {"review:", "review-wait:"} <= set(URL_PREFIXES)
