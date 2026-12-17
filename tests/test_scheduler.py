@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -41,7 +42,7 @@ class Rig:
         self.events.append(("host", method, params))
         return {"sessions": self.sessions} if method == "sessions.list" else {}
 
-    def run_once(self, _cfg: Config, _state_dir: Path, _now: datetime) -> RunResult:
+    def run_once(self, _cfg: Config, _state_dir: Path, _stop: Callable[[], bool]) -> RunResult:
         self.events.append(("run",))
         if self.during_run:
             self.during_run()

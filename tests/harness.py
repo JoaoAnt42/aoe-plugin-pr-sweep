@@ -318,6 +318,7 @@ class Fake:
         self.state_at_launch = []
         self.captures = []
         self.capture_text = None
+        self.capture_rc = 0
         self.unexpected = []
         self.remotes = {}
         self.az_users = {"shop": ME_SHOP, "ledger": ME_LEDGER}
@@ -372,7 +373,7 @@ class Fake:
             return done(0, json.dumps([s for group in self.sessions.values() for s in group]))
         elif cmd[:3] == ["aoe", "session", "capture"]:
             return self.capture(cmd)
-        elif cmd[:3] == ["aoe", "send", "-p"] and len(cmd) == 6:
+        elif cmd[:3] == ["aoe", "send", "-p"] and len(cmd) == 7 and cmd[5] == "--":
             self.state_at_launch.append(self.h.snapshot() if self.h.state.exists() else None)
             rc = self.send_rc if not self.fail_ids or cmd[4] in self.fail_ids else 0
             return done(rc, self.fail_text if rc else "", self.fail_text if rc else "")
@@ -404,7 +405,7 @@ class Fake:
             created = [s for s in self.sessions.get("created", []) if s["id"] == cmd[5]]
             logged = [launch for launch in self.launch_log if created and launch.title == created[0]["title"]]
             shown = f"Read {logged[-1].kickoff} and execute it" if logged else ""
-        return done(0, shown)
+        return done(self.capture_rc, "" if self.capture_rc else shown, "capture-boom" if self.capture_rc else "")
 
     def az(self, cmd, env, timeout):
         self.az_calls.append((cmd, env, timeout))
@@ -693,7 +694,7 @@ class Harness:
     def state_text(self):
         return self.state.read_text() if self.state.exists() else ""
 
-    def run(self, dry=False, now=NOW):
+    def run(self, dry=False):
         cfg = self.config(dry_run=dry)
         with ExitStack() as stack:
             for module in (config, github, ado, launcher, sweep):
@@ -703,7 +704,7 @@ class Harness:
             os.environ.pop("AZURE_CONFIG_DIR", None)
             os.environ.pop("AZURE_EXTENSION_DIR", None)
             try:
-                self.result = sweep.run_once(cfg, self.state_dir, now)
+                self.result = sweep.run_once(cfg, self.state_dir)
             except Exception:
                 raise AssertionError(traceback.format_exc()) from None
         self.lines = list(self.result.lines)
@@ -745,7 +746,7 @@ class Harness:
         title = "pr-sweep" if profile is None else f"pr-sweep-{profile}"
         titles = self.fake.titles()
         parts = [text for name, text in self.fake.kickoff_log if name == title]
-        parts += [cmd[5] for cmd in self.commands(lambda c: c[:2] == ["aoe", "send"] and titles.get(c[4]) == title)]
+        parts += [cmd[-1] for cmd in self.commands(lambda c: c[:2] == ["aoe", "send"] and titles.get(c[4]) == title)]
         return "\n".join(parts)
 
     def inbox_deliveries(self, title=None):

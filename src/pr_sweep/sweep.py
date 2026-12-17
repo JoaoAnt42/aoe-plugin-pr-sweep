@@ -1,12 +1,13 @@
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from pr_sweep import launcher
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
-from pr_sweep.launcher import Ctx
+from pr_sweep.launcher import Ctx, Target
 from pr_sweep.models import Item, Pr, Review
 from pr_sweep.providers import ado, github, one_line
 from pr_sweep.routing import feedback, load_state, prune_state, review_due, route, save_state
@@ -45,10 +46,11 @@ class Context:
     lines: list[str] = field(default_factory=list)
     failures: int = 0
     tokens: dict[str, str | None] = field(default_factory=dict)
-    users: dict[str, str | Failed] = field(default_factory=dict)
+    users: dict[tuple[str, str, str], str | Failed] = field(default_factory=dict)
     ready: dict[str, list[tuple[Pr, Repo]]] = field(default_factory=dict)
     capped: dict[str, list[tuple[str, list[str]]]] = field(default_factory=dict)
     partial: set[str] = field(default_factory=set)
+    stop: Callable[[], bool] = lambda: False
 
     def say(self, line: str) -> None:
         self.lines.append(line)
@@ -68,6 +70,18 @@ def title_of(repo: Repo, pr: Pr) -> str:
 
 def review_title(repo: Repo) -> str:
     return f"review-{short_name(repo)}"
+
+
+def slug(repo: Repo) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", repo.name.replace("/", "--"))
+
+
+def pr_target(repo: Repo, pr: Pr, where: Path) -> Target:
+    return Target(repo.profile, title_of(repo, pr), where, f"pr-{slug(repo)}-{pr.number}")
+
+
+def review_target(repo: Repo) -> Target:
+    return Target(repo.profile, review_title(repo), repo.path, f"review-{slug(repo)}")
 
 
 def ready_key(profile: str) -> str:
@@ -130,12 +144,13 @@ def github_token(ctx: Context, repo: Repo) -> str | None:
 
 
 def ado_user(ctx: Context, repo: Repo) -> str:
-    if repo.org_url not in ctx.users:
+    key = (repo.org_url, repo.azure_config_dir, repo.azure_extension_dir)
+    if key not in ctx.users:
         try:
-            ctx.users[repo.org_url] = ado.az_user(repo)
+            ctx.users[key] = ado.az_user(repo)
         except Failed as error:
-            ctx.users[repo.org_url] = error
-    found = ctx.users[repo.org_url]
+            ctx.users[key] = error
+    found = ctx.users[key]
     if isinstance(found, Failed):
         raise found
     return found
@@ -205,9 +220,9 @@ def record(ctx: Context, profile: str, key: str, ids: list[str], line: str) -> N
     save_state(ctx.state_dir, ctx.state)
 
 
-def handed_over(done: bool, launch: Ctx) -> None:  # noqa: FBT001
-    if not done:
-        raise Failed(launch.reason)
+def unconfirmed(ctx: Context, confirmed: bool, title: str) -> None:  # noqa: FBT001
+    if not confirmed:
+        ctx.say(f"kickoff not confirmed in {title}")
 
 
 def would(ctx: Context, profile: str, title: str, session: str | None) -> None:
@@ -234,7 +249,7 @@ def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
     title = title_of(repo, pr)
     try:
         where = launcher.worktree_for(repo, pr) or launcher.worktree_target(repo, pr)
-        session = launcher.find_session(profile, title, where)
+        session = launcher.find_session(profile, title, where, review_title(repo))
         shown = ", ".join(item.text for item in detail)
         ctx.say(f"{pr.url} send to {session}: {shown}" if session else f"{pr.url} receive: {shown}")
         if cfg.dry_run:
@@ -246,8 +261,9 @@ def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
                 return
             where = launcher.ensure_worktree(repo, pr)
         text = receive_text(ctx, pr, repo, detail)
-        handed_over(launcher.deliver(profile, title, where, text, ctx.launch), ctx.launch)
+        confirmed = launcher.deliver(pr_target(repo, pr, where), text, ctx.launch, session)
         record(ctx, profile, pr.url, [*sent, *(item.id for item in detail)], f"{pr.url}: {shown}")
+        unconfirmed(ctx, confirmed, title)
     except Failed as error:
         ctx.fail(f"{pr.url} {error}")
 
@@ -261,6 +277,8 @@ def sweep_repo(ctx: Context, repo: Repo) -> None:
     if not prs and not failed:
         ctx.say(f"{repo.name}: no open PRs")
     for pr in prs:
+        if ctx.stop():
+            return
         sweep_pr(ctx, pr, repo)
 
 
@@ -282,7 +300,8 @@ def review_hold(ctx: Context, review: Review, repo: Repo) -> None:
 def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
     for review in due:
         ctx.say(f"{review.url} review: open a session")
-    title, profile = review_title(repo), repo.profile
+    target = review_target(repo)
+    title, profile = target.title, target.profile
     if ctx.cfg.dry_run:
         would(ctx, profile, title, None)
         return
@@ -290,7 +309,7 @@ def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
         ctx.say(f"defer {repo.name}: launch cap")
         return
     try:
-        handed_over(launcher.launch(profile, title, repo.path, review_text(ctx, due, repo), ctx.launch), ctx.launch)
+        confirmed = launcher.launch(target, review_text(ctx, due, repo), ctx.launch)
         for review in due:
             ctx.state[f"review:{review.url}"] = [review.sha]
             ctx.state.pop(f"review-wait:{review.url}", None)
@@ -299,6 +318,7 @@ def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
             *(f"{review.url}: opened a review session" for review in due),
         ]
         save_state(ctx.state_dir, ctx.state)
+        unconfirmed(ctx, confirmed, title)
     except Failed as error:
         ctx.fail(f"{repo.name} {error}")
 
@@ -318,7 +338,7 @@ def review_repo(ctx: Context, repo: Repo) -> None:
     if not due:
         return
     try:
-        if launcher.review_session_live(repo.profile, repo.path):
+        if launcher.review_session_live(repo.profile, repo.path, review_title(repo)):
             for review in due:
                 review_hold(ctx, review, repo)
             return
@@ -365,9 +385,9 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
     capped = [item for profile in members for item in ctx.capped.get(profile, [])]
     if not (lines or changed or capped):
         return
-    inbox = Ctx(dry_run=ctx.cfg.dry_run, launch_cap=len(ctx.cfg.repos) + 1, state_dir=ctx.state_dir / "kickoffs")
+    inbox = Ctx(state_dir=ctx.state_dir / "kickoffs")
     try:
-        session = launcher.find_session(where, title, ctx.state_dir)
+        session = launcher.find_inbox(where, title)
         if ctx.cfg.dry_run:
             would(ctx, where, title, session)
             return
@@ -378,7 +398,7 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
             changed=bool(changed),
         )
         text = text if session else f"{INBOX.format(scope=scope)}\n\n{text}"
-        handed_over(launcher.deliver(where, title, ctx.state_dir, text, inbox), inbox)
+        confirmed = launcher.deliver(Target(where, title, ctx.state_dir, title), text, inbox, session)
         for profile in changed:
             urls = ready_urls(ctx, profile)
             if urls:
@@ -390,12 +410,13 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
         queued = [state.pop(lines_key(profile), None) is not None for profile in members]
         if changed or capped or any(queued):
             save_state(ctx.state_dir, state)
+        unconfirmed(ctx, confirmed, title)
     except Failed as error:
         ctx.fail(f"{title} {error}")
 
 
 def send_messages(ctx: Context) -> None:
-    profiles = sorted({repo.profile for repo in ctx.cfg.repos})
+    profiles = sorted({repo.profile for repo in ctx.cfg.repos} | ctx.cfg.partial_profiles)
     stale = [key for key in ctx.state if key.startswith("lines:") and key.removeprefix("lines:") not in profiles]
     if stale and not ctx.cfg.dry_run:
         for key in stale:
@@ -411,7 +432,7 @@ def send_messages(ctx: Context) -> None:
         send_group(ctx, f"pr-sweep-{profile}", profile, [profile], f" for profile {profile}")
 
 
-def run_once(cfg: Config, state_dir: Path, now: datetime) -> RunResult:  # noqa: ARG001
+def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: False) -> RunResult:
     lines = list(cfg.lines)
     if not cfg.repos:
         if not lines:
@@ -421,13 +442,16 @@ def run_once(cfg: Config, state_dir: Path, now: datetime) -> RunResult:  # noqa:
         state = load_state(state_dir)
     except Failed as error:
         return RunResult([*lines, str(error)], 1)
-    launch = Ctx(dry_run=cfg.dry_run, launch_cap=cfg.launch_cap, state_dir=state_dir / "kickoffs")
-    ctx = Context(cfg, state_dir, state, launch, lines, partial=set(cfg.partial_profiles))
-    for repo in cfg.repos:
-        if repo.sweep:
-            sweep_repo(ctx, repo)
-    for repo in cfg.repos:
-        if repo.review:
-            review_repo(ctx, repo)
-    send_messages(ctx)
+    launch = Ctx(state_dir=state_dir / "kickoffs")
+    ctx = Context(cfg, state_dir, state, launch, lines, partial=set(cfg.partial_profiles), stop=stop)
+    passes = [(sweep_repo, repo) for repo in cfg.repos if repo.sweep]
+    passes += [(review_repo, repo) for repo in cfg.repos if repo.review]
+    for step, repo in passes:
+        if stop():
+            break
+        step(ctx, repo)
+    if stop():
+        ctx.say("stopped: the worker is shutting down")
+    else:
+        send_messages(ctx)
     return RunResult(ctx.lines, ctx.failures)

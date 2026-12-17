@@ -81,6 +81,12 @@ def with_inbox(h, sid="s-inbox", profile="default", title="pr-sweep"):
     h.fake.sessions["inbox"] = [inbox_session(sid, profile, title)]
 
 
+def pr_session(h, sid, number, checkout="widgets", branch=None, **kwargs):
+    return session(
+        sid, f"pr-{checkout}-{number}", path=wt(h.checkouts / checkout, branch or f"feat/pr-{number}"), **kwargs
+    )
+
+
 def section(text, profile, profiles):
     lines = text.splitlines()
     heads = {name: next(i for i, line in enumerate(lines) if name in line and "://" not in line) for name in profiles}
@@ -145,7 +151,7 @@ def test_feedback_items_per_rule(h):
             pr_node(15, comments=[("c-wide", "rev-a", "w" * 100, AFTER)]),
         ]
     )
-    h.fake.sessions["work"] = [session(f"s-{n}", f"pr-widgets-{n}") for n in range(1, 16)]
+    h.fake.sessions["work"] = [pr_session(h, f"s-{n}", n) for n in range(1, 16)]
     assert h.run() == 0, h.out
     state = h.snapshot() or {}
     expected = {
@@ -180,7 +186,7 @@ def test_ignore_logins_are_globs_and_default_to_bot_suffix(h):
         ]
     )
     del h.extra["ignore_logins"]
-    h.fake.sessions["work"] = [session(f"s-{n}", f"pr-widgets-{n}") for n in (1, 2, 3)]
+    h.fake.sessions["work"] = [pr_session(h, f"s-{n}", n) for n in (1, 2, 3)]
     assert h.run() == 0, h.out
     state = h.snapshot() or {}
     assert state.get(pr_url(WIDGETS, 1)) == ["c-ci"]
@@ -207,7 +213,7 @@ def test_dry_run_prints_routes_and_changes_nothing(h):
             *(node for _, node in waits.values()),
         ]
     )
-    h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
+    h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
     assert h.run(dry=True) == 0, h.out
     url = lambda n: pr_url(WIDGETS, n)
     assert any("receive" in line and "please rename the widget" in line for line in h.route_lines(url(1))), h.out
@@ -229,7 +235,7 @@ def test_dry_run_prints_routes_and_changes_nothing(h):
 def test_dry_run_calls_nothing_that_writes_and_says_what_it_would_do(h):
     h.add_repo(prs=[asks(1), asks(2), ready_pr(3)])
     h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, "acme/revs")])
-    h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
+    h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
     before = {
         pr_url(WIDGETS, 9): ["gone"],
         pr_url("acme/revs", 9): ["gone"],
@@ -251,7 +257,7 @@ def test_dry_run_calls_nothing_that_writes_and_says_what_it_would_do(h):
 def test_a_dry_run_after_a_real_run_still_sends_nothing_and_prunes_nothing(h):
     h.add_repo(prs=[asks(1), ready_pr(2)])
     with_inbox(h)
-    h.fake.sessions["work"] = [session("s-1", "pr-widgets-1")]
+    h.fake.sessions["work"] = [pr_session(h, "s-1", 1)]
     assert h.run() == 0, h.out
     saved = h.state_text()
     sent = len(h.all_launches())
@@ -270,7 +276,7 @@ def test_new_feedback_opens_a_session_and_records_ids_after_launch(h):
     )
     assert h.run() == 0, h.out
     url = pr_url(WIDGETS, 7)
-    kickoff = h.kickoffs / "pr-widgets-7.md"
+    kickoff = h.kickoffs / "pr-acme--widgets-7.md"
     target = wt(path, "feat/pr-7")
     assert len(h.adds()) == 1
     launch = h.adds()[0]
@@ -312,7 +318,7 @@ def test_failed_launch_keeps_state_and_next_run_retries(h, mode):
     h.add_repo(prs=[pr_node(7, threads=[("t-old", False), ("t-new", False)])])
     url = pr_url(WIDGETS, 7)
     if mode == "send":
-        h.fake.sessions["work"] = [session("s-seven", "pr-widgets-7")]
+        h.fake.sessions["work"] = [pr_session(h, "s-seven", 7)]
         h.fake.send_rc = 1
     else:
         h.fake.add_rc = 1
@@ -393,8 +399,8 @@ def test_sent_items_do_not_relaunch_or_block_the_ready_list(h):
     assert send[:5] == ["aoe", "send", "-p", "default", "s-ready"]
     listed = {1: True, 2: False, 4: True, 5: False, **{n: text == "ready" for n, (text, _) in settled.items()}}
     for number, is_listed in listed.items():
-        assert (re.search(re.escape(url(number)) + r"(?!\d)", send[5]) is not None) == is_listed, number
-    assert url(3) in send[5]
+        assert (re.search(re.escape(url(number)) + r"(?!\d)", send[-1]) is not None) == is_listed, number
+    assert url(3) in send[-1]
     calls = [cmd for cmd, _ in h.fake.calls]
     assert calls.index(h.adds()[0].cmd) < calls.index(send)
     state = h.snapshot()
@@ -438,8 +444,8 @@ def test_lines_of_a_run_whose_inbox_message_failed_ride_on_the_next_message_once
     assert len(h.inbox_sends()) == 2
     second = h.inbox_sends()[1]
     assert second[4] == "s-co"
-    assert url in second[5]
-    assert "unresolved review thread" in second[5]
+    assert url in second[-1]
+    assert "unresolved review thread" in second[-1]
     assert h.snapshot() == {url: ["t1"]}
     assert h.run() == 0, h.out
     assert len(h.inbox_sends()) == 2
@@ -463,7 +469,7 @@ def test_kept_lines_go_out_once_when_the_ready_list_changes_in_the_same_run(h):
     with_inbox(h, "s-co")
     assert h.run() == 0, h.out
     assert len(h.inbox_sends()) == 1
-    assert "kept line" in h.inbox_sends()[0][5]
+    assert "kept line" in h.inbox_sends()[0][-1]
     assert "lines:work" not in h.snapshot()
     assert h.run() == 0, h.out
     assert len(h.inbox_sends()) == 1
@@ -487,7 +493,7 @@ def test_an_emptied_ready_list_is_sent_once_and_leaves_no_state_key(h):
     h.fake.search[WIDGETS] = search_answer([ready_pr(1, rollup="PENDING")])
     assert h.run() == 0, h.out
     assert len(h.inbox_sends()) == 2
-    assert "nothing is ready now" in h.inbox_sends()[1][5]
+    assert "nothing is ready now" in h.inbox_sends()[1][-1]
     assert READY_KEY not in (h.snapshot() or {})
     assert h.run() == 0, h.out
     assert len(h.inbox_sends()) == 2
@@ -513,7 +519,7 @@ def test_a_profile_with_a_failed_repo_item_holds_back_its_ready_list_and_the_ite
     h.add_repo("acme/gadgets", account="acct-two", profile="p2", prs=[ready_pr(4, "acme/gadgets")])
     h.config_lines = ["repos[1] acme/missing: no git checkout"]
     h.partial_profiles = {"work"}
-    h.fake.sessions["work"] = [session("s-2", "pr-widgets-2")]
+    h.fake.sessions["work"] = [pr_session(h, "s-2", 2)]
     with_inbox(h, "s-co")
     stale = pr_url(WIDGETS, 99)
     h.write_state({READY_KEY: [stale]})
@@ -542,23 +548,28 @@ def test_a_failed_repo_item_with_nothing_else_to_send_sends_nothing(h):
 
 
 SESSION_CASES = [
-    ("live titled session", [session("s-title", "pr-widgets-289")], "s-title"),
-    ("trashed titled session is ignored", [session("s-title", "pr-widgets-289", "trashed")], None),
-    ("titled session in another profile is ignored", [session("s-title", "pr-widgets-289", profile="other")], None),
+    ("live titled session", [session("s-title", "pr-widgets-289", path="@")], "s-title"),
+    ("trashed titled session is ignored", [session("s-title", "pr-widgets-289", "trashed", path="@")], None),
+    (
+        "titled session in another profile is ignored",
+        [session("s-title", "pr-widgets-289", path="@", profile="other")],
+        None,
+    ),
     ("another title is ignored", [session("s-ip", "other")], None),
+    ("titled session at another path is ignored", [session("s-title", "pr-widgets-289", path="/elsewhere")], None),
     (
         "newest of two titled sessions wins",
         [
-            session("s-old", "pr-widgets-289", created="2026-12-13T08:00:00Z"),
-            session("s-new", "pr-widgets-289", created="2026-12-14T09:00:00Z"),
+            session("s-old", "pr-widgets-289", path="@", created="2026-12-13T08:00:00Z"),
+            session("s-new", "pr-widgets-289", path="@", created="2026-12-14T09:00:00Z"),
         ],
         "s-new",
     ),
     (
         "newest titled session wins whatever the listing order",
         [
-            session("s-new", "pr-widgets-289", created="2026-12-14T09:00:00Z"),
-            session("s-old", "pr-widgets-289", created="2026-12-13T08:00:00Z"),
+            session("s-new", "pr-widgets-289", path="@", created="2026-12-14T09:00:00Z"),
+            session("s-old", "pr-widgets-289", path="@", created="2026-12-13T08:00:00Z"),
         ],
         "s-new",
     ),
@@ -571,7 +582,12 @@ def test_existing_session_gets_the_kickoff_by_title(h, profile, label, sessions,
     url = pr_url(WIDGETS, 289)
     path = h.add_repo(profile=profile, prs=[comment_on(289, "check the spacing")])
     h.fake.sessions["all"] = [
-        {**item, "profile": profile if item["profile"] == "work" else item["profile"]} for item in sessions
+        {
+            **item,
+            "profile": profile if item["profile"] == "work" else item["profile"],
+            **({"path": wt(path, "feat/pr-289")} if item.get("path") == "@" else {}),
+        }
+        for item in sessions
     ]
     assert h.run() == 0, h.out
     assert ["aoe", "list", "--json", "--all", "-p", profile] in [c for c, _ in h.fake.calls]
@@ -583,8 +599,8 @@ def test_existing_session_gets_the_kickoff_by_title(h, profile, label, sessions,
         assert len(h.sends()) == 1
         send = h.sends()[0]
         assert send[:5] == ["aoe", "send", "-p", profile, target]
-        assert url in send[5]
-        assert "check the spacing" in send[5]
+        assert url in send[-1]
+        assert "check the spacing" in send[-1]
         assert set(h.snapshot()[url]) == {"c-289"}
 
 
@@ -1164,6 +1180,11 @@ LIST_ANSWERS = {
     "not json": (0, "<<junk>>", ""),
     "not a list": (0, '{"id": "x"}', ""),
     "session without its keys": (0, '[{"id": "x"}]', ""),
+    "live session without a title": (
+        0,
+        '[{"id": "x", "state": "live", "profile": "work"}, {"id": "y", "state": "live", "profile": "default"}]',
+        "",
+    ),
 }
 
 
@@ -1193,7 +1214,7 @@ def test_aoe_list_failure_fails_the_inbox_message_with_one_line(h, answer):
 def test_a_kickoffs_folder_that_is_a_file_fails_only_the_pr_that_needs_a_new_session(h):
     url = lambda n: pr_url(WIDGETS, n)
     h.add_repo(prs=[comment_on(1), comment_on(2), ready_pr(3)])
-    h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
+    h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
     with_inbox(h, "s-ready")
     h.state_dir.mkdir(parents=True)
     h.kickoffs.write_text("not a directory")
@@ -1202,7 +1223,7 @@ def test_a_kickoffs_folder_that_is_a_file_fails_only_the_pr_that_needs_a_new_ses
     assert h.adds() == []
     assert [send[4] for send in h.sends()] == ["s-two"]
     assert [send[4] for send in h.inbox_sends()] == ["s-ready"]
-    assert url(3) + " " in h.inbox_sends()[0][5]
+    assert url(3) + " " in h.inbox_sends()[0][-1]
     assert h.snapshot() == {url(2): ["c-2"], READY_KEY: [url(3)]}
 
 
@@ -1218,7 +1239,7 @@ def test_a_kickoffs_folder_that_is_a_file_fails_an_inbox_message_that_needs_a_ne
 
 def test_a_failed_state_save_is_reported_and_the_run_goes_on(h):
     h.add_repo(prs=[comment_on(1), comment_on(2), ready_pr(3)])
-    h.fake.sessions["work"] = [session("s-two", "pr-widgets-2")]
+    h.fake.sessions["work"] = [pr_session(h, "s-two", 2)]
     with_inbox(h, "s-ready")
     h.write_state({pr_url(WIDGETS, 9): ["old"]})
     before = h.state_text()
@@ -1495,7 +1516,7 @@ def test_an_ado_pr_that_was_ready_stops_being_ready_on_a_failed_or_rejected_merg
     assert lines[0].split(" ", 1)[1].startswith("wait: not mergeable"), lines
     assert READY_KEY not in (h.snapshot() or {})
     assert len(h.inbox_sends()) == 1
-    assert "nothing is ready now" in h.inbox_sends()[0][5]
+    assert "nothing is ready now" in h.inbox_sends()[0][-1]
 
 
 @pytest.mark.parametrize("status", ["queued", "notSet"])
@@ -1625,7 +1646,7 @@ def test_a_failing_az_account_is_asked_once_per_org_and_fails_that_orgs_repos(h,
 def test_a_merge_conflict_is_a_receive_item_sent_once_per_head(h):
     h.add_repo(prs=[ready_pr(31, mergeable="CONFLICTING")])
     h.add_shop(prs=[ado_ready(32, merge="conflicts")])
-    h.fake.sessions["work"] = [session("s-31", "pr-widgets-31"), session("s-32", "pr-storefront-32")]
+    h.fake.sessions["work"] = [pr_session(h, "s-31", 31), pr_session(h, "s-32", 32, "storefront", "feat/ado-32")]
     github, ado = pr_url(WIDGETS, 31), shop_url(32)
     assert h.run() == 0, h.out
     assert sorted(send[4] for send in h.sends()) == ["s-31", "s-32"]
@@ -1647,7 +1668,7 @@ def test_a_merge_conflict_is_a_receive_item_sent_once_per_head(h):
 
 def test_a_fourth_red_head_goes_to_the_inbox_once_not_to_receive(h):
     h.add_repo(prs=[pr_node(41, rollup="FAILURE"), pr_node(42, rollup="FAILURE")])
-    h.fake.sessions["work"] = [session("s-41", "pr-widgets-41"), session("s-42", "pr-widgets-42")]
+    h.fake.sessions["work"] = [pr_session(h, "s-41", 41), pr_session(h, "s-42", 42)]
     with_inbox(h, "s-co")
     url = lambda number: pr_url(WIDGETS, number)
     h.write_state(
@@ -1676,7 +1697,7 @@ def test_a_fourth_red_head_goes_to_the_inbox_once_not_to_receive(h):
 def test_the_ci_round_cap_follows_the_setting(h):
     h.extra["ci_rounds"] = 1
     h.add_repo(prs=[pr_node(41, rollup="FAILURE")])
-    h.fake.sessions["work"] = [session("s-41", "pr-widgets-41")]
+    h.fake.sessions["work"] = [pr_session(h, "s-41", 41)]
     with_inbox(h, "s-co")
     h.write_state({pr_url(WIDGETS, 41): ["ci:" + "a1" * 20]})
     assert h.run() == 0, h.out
@@ -1688,7 +1709,7 @@ def test_an_existing_worktree_is_used_and_a_live_session_needs_none(h):
     path = h.add_repo(
         prs=[pr_node(9, branch="feat/other", threads=[("t9", False)]), pr_node(10, threads=[("t10", False)])]
     )
-    h.fake.sessions["work"] = [session("s-10", "pr-widgets-10")]
+    h.fake.sessions["work"] = [pr_session(h, "s-10", 10)]
     existing = h.worktree_with(path, "feat/other")
     assert h.run() == 0, h.out
     assert placed(h.adds()) == [(str(existing), "pr-widgets-9", "work")]
@@ -1890,7 +1911,7 @@ PATH_CASES = [
     ("live session at the path", lambda at: [session("s-path", "other", path=at)], "s-path"),
     (
         "titled session beats the path",
-        lambda at: [session("s-path", "other", path=at), session("s-title", "pr-widgets-1")],
+        lambda at: [session("s-path", "other", path=at), session("s-title", "pr-widgets-1", path=at)],
         "s-title",
     ),
     ("trashed session at the path", lambda at: [session("s-path", "other", "trashed", path=at)], None),
@@ -1916,8 +1937,8 @@ def test_a_live_session_at_the_prs_worktree_path_gets_the_feedback_when_none_has
         assert h.adds() == []
         assert len(h.sends()) == 1
         assert h.sends()[0][:5] == ["aoe", "send", "-p", "work", target]
-        assert url in h.sends()[0][5]
-        assert "check the spacing" in h.sends()[0][5]
+        assert url in h.sends()[0][-1]
+        assert "check the spacing" in h.sends()[0][-1]
         assert h.snapshot()[url] == ["c-1"]
 
 
@@ -1934,7 +1955,7 @@ def test_a_send_to_the_session_at_the_worktree_path_does_not_count_toward_the_la
 
 def test_at_most_five_sessions_are_created_per_run_and_sends_do_not_count(h):
     h.add_repo(prs=[asks(number) for number in range(1, 11)])
-    h.fake.sessions["work"] = [session(f"s-{number}", f"pr-widgets-{number}") for number in (8, 9, 10)]
+    h.fake.sessions["work"] = [pr_session(h, f"s-{number}", number) for number in (8, 9, 10)]
     url = lambda number: pr_url(WIDGETS, number)
     assert h.run() == 0, h.out
     assert titles(h.adds()) == [f"pr-widgets-{number}" for number in range(1, 6)]
@@ -2009,7 +2030,7 @@ def test_overall_mode_sends_to_the_live_inbox_session_of_the_inbox_profile_only(
     assert h.run() == 0, h.out
     assert h.inbox_adds() == []
     assert [cmd[:5] for cmd in h.inbox_sends()] == [["aoe", "send", "-p", "default", "s-inbox"]]
-    assert pr_url("acme/gadgets", 4) in h.inbox_sends()[0][5]
+    assert pr_url("acme/gadgets", 4) in h.inbox_sends()[0][-1]
 
 
 def test_overall_mode_sends_the_ready_message_only_when_its_content_changed(h):
@@ -2022,7 +2043,7 @@ def test_overall_mode_sends_the_ready_message_only_when_its_content_changed(h):
     h.fake.search["acme/gadgets"] = search_answer([ready_pr(4, "acme/gadgets", title="Fix gadget")])
     assert h.run() == 0, h.out
     assert len(h.inbox_sends()) == 2
-    text = h.inbox_sends()[1][5]
+    text = h.inbox_sends()[1][-1]
     assert pr_url("acme/gadgets", 5) not in section(text, "beta", ["alpha", "beta"])
     assert pr_url(WIDGETS, 2) + " " in section(text, "alpha", ["alpha", "beta"])
     assert h.run() == 0, h.out
@@ -2037,7 +2058,7 @@ def test_a_partial_profile_keeps_its_last_section_in_the_combined_ready_message(
     h.fake.search["acme/gadgets"] = search_answer([ready_pr(4, "acme/gadgets", title="Fix gadget")])
     assert h.run() == 1, h.out
     assert len(h.inbox_sends()) == 2
-    text = h.inbox_sends()[1][5]
+    text = h.inbox_sends()[1][-1]
     alpha = section(text, "alpha", ["alpha", "beta"])
     beta = section(text, "beta", ["alpha", "beta"])
     assert pr_url(WIDGETS, 2) in alpha
@@ -2072,8 +2093,8 @@ def test_per_profile_mode_gives_each_profile_one_message_on_its_live_inbox_creat
     h.add_repo("acme/gadgets", account="acct-two", profile="p2", prs=[ready_pr(4, "acme/gadgets", title="Fix gadget")])
     h.add_repo("acme/quiet", account="acct-three", profile="p3", prs=[])
     h.fake.sessions["work"] = [
-        session("s-1", "pr-widgets-1"),
-        session("s-3", "pr-widgets-3"),
+        pr_session(h, "s-1", 1),
+        pr_session(h, "s-3", 3),
         session("s-old", "pr-sweep-work", created="2026-12-13T08:00:00Z"),
         session("s-new", "pr-sweep-work", created="2026-12-15T08:00:00Z"),
         session("s-trashed", "pr-sweep-work", "trashed", created="2026-12-16T08:00:00Z"),
@@ -2085,7 +2106,7 @@ def test_per_profile_mode_gives_each_profile_one_message_on_its_live_inbox_creat
     assert h.all_launches() == []
     assert h.run() == 0, h.out
     assert [send[:5] for send in h.inbox_sends()] == [["aoe", "send", "-p", "work", "s-new"]]
-    work = h.inbox_sends("pr-sweep-work")[0][5]
+    work = h.inbox_sends("pr-sweep-work")[0][-1]
     for needle in (url(1), url(3), url(2) + " "):
         assert needle in work
     assert [(launch.title, launch.profile) for launch in h.inbox_adds()] == [("pr-sweep-p2", "p2")]
@@ -2098,25 +2119,25 @@ def test_per_profile_mode_gives_each_profile_one_message_on_its_live_inbox_creat
     deliveries = h.inbox_deliveries()
     assert h.run() == 0, h.out
     assert h.inbox_deliveries() == deliveries
-    h.fake.sessions["work"].append(session("s-5", "pr-widgets-5"))
+    h.fake.sessions["work"].append(pr_session(h, "s-5", 5))
     h.fake.search[WIDGETS] = search_answer([asks(1), ready_pr(2, title="Add cache"), asks(3), asks(5)])
     assert h.run() == 0, h.out
     assert len(h.inbox_sends("pr-sweep-work")) == 2
     second = h.inbox_sends("pr-sweep-work")[1]
     assert second[4] == "s-new"
-    assert url(5) in second[5]
-    assert url(2) + " " not in second[5]
+    assert url(5) in second[-1]
+    assert url(2) + " " not in second[-1]
     assert len(h.inbox_adds()) == 1
     h.fake.search[WIDGETS] = search_answer([asks(1), ready_pr(2, rollup="PENDING"), asks(3), asks(5)])
     assert h.run() == 0, h.out
     assert len(h.inbox_sends("pr-sweep-work")) == 3
-    assert "nothing is ready now" in h.inbox_sends("pr-sweep-work")[2][5]
+    assert "nothing is ready now" in h.inbox_sends("pr-sweep-work")[2][-1]
     assert len(h.inbox_adds()) == 1
 
 
 def test_lines_that_could_not_be_delivered_stay_queued_for_the_next_run(h):
     h.add_repo(prs=[asks(1)])
-    h.fake.sessions["work"] = [session("s-1", "pr-widgets-1")]
+    h.fake.sessions["work"] = [pr_session(h, "s-1", 1)]
     with_inbox(h, "s-inbox")
     h.fake.send_rc = 1
     h.fake.fail_ids = {"s-inbox"}
@@ -2128,7 +2149,7 @@ def test_lines_that_could_not_be_delivered_stay_queued_for_the_next_run(h):
     assert h.run() == 0, h.out
     assert [send[4] for send in h.sends()] == ["s-1"]
     assert len(h.inbox_sends()) == 2
-    assert "unresolved review thread" in h.inbox_sends()[1][5]
+    assert "unresolved review thread" in h.inbox_sends()[1][-1]
     assert "lines:work" not in h.snapshot()
 
 
@@ -2143,8 +2164,8 @@ def test_queued_lines_of_two_profiles_go_out_together_in_overall_mode(h):
     with_inbox(h)
     assert h.run() == 0, h.out
     assert len(h.inbox_sends()) == 1
-    assert "kept alpha" in h.inbox_sends()[0][5]
-    assert "kept beta" in h.inbox_sends()[0][5]
+    assert "kept alpha" in h.inbox_sends()[0][-1]
+    assert "kept beta" in h.inbox_sends()[0][-1]
     assert "lines:alpha" not in h.snapshot()
     assert "lines:beta" not in h.snapshot()
 
@@ -2212,11 +2233,11 @@ def test_the_receive_prompt_replaces_url_repo_and_items_and_keeps_other_text_as_
 def test_the_receive_prompt_goes_to_a_live_session_the_same_way(h):
     h.extra["receive_prompt"] = "Fix {url} in {repo}.\n{items}"
     h.add_repo(prs=[pr_node(7, threads=[("t1", False)])])
-    h.fake.sessions["work"] = [session("s-seven", "pr-widgets-7")]
+    h.fake.sessions["work"] = [pr_session(h, "s-seven", 7)]
     assert h.run() == 0, h.out
     assert len(h.sends()) == 1
-    assert h.sends()[0][5].splitlines()[0] == f"Fix {pr_url(WIDGETS, 7)} in {WIDGETS}."
-    assert "- t1: unresolved review thread" in h.sends()[0][5].splitlines()
+    assert h.sends()[0][-1].splitlines()[0] == f"Fix {pr_url(WIDGETS, 7)} in {WIDGETS}."
+    assert "- t1: unresolved review thread" in h.sends()[0][-1].splitlines()
 
 
 def test_the_review_prompt_replaces_url_and_repo_once_per_due_pr_and_keeps_other_text_as_typed(h):
@@ -2341,7 +2362,7 @@ def test_a_repo_with_due_prs_gets_one_session_at_its_checkout_listing_each_in_or
     )
     assert h.run() == 0, h.out
     assert placed(h.adds()) == [(str(path), title, "rev")]
-    assert h.adds()[0].kickoff == h.kickoffs / f"{title}.md"
+    assert h.adds()[0].kickoff == h.kickoffs / f"review-{host.name.replace('/', '--').replace(' ', '-')}.md"
     assert h.sends() == []
     assert h.git_commands("worktree", "add") == []
     kickoff = h.fake.kickoffs[title]
@@ -2367,7 +2388,8 @@ def test_a_repo_with_due_prs_gets_one_session_at_its_checkout_listing_each_in_or
 
 LIVE_CASES = [
     ("launch title", lambda path, link: session("s-rev", "review-revs", path=path), True),
-    ("renamed by the review session", lambda path, link: session("s-rev", "review 1 2", path=path), True),
+    ("renamed by the review session", lambda path, link: session("s-rev", "review 1 2", path=path), False),
+    ("review session of another repo", lambda path, link: session("s-rev", "review-widgets", path=path), False),
     ("symlinked checkout path", lambda path, link: session("s-rev", "review-revs", path=link), True),
     (
         "session at the PR worktree",
@@ -2400,7 +2422,8 @@ def test_only_a_review_session_at_the_repo_checkout_counts_as_live(h, label, mak
     ("label", "title", "sent"),
     [
         ("launch title", "review-widgets", False),
-        ("renamed by the review session", "review 4", False),
+        ("renamed by the review session", "review 4", True),
+        ("review session of another repo", "review-revs", True),
         ("another title at the checkout", "fix-thing", True),
     ],
 )
@@ -2721,3 +2744,119 @@ def test_the_tests_and_sources_name_no_real_org_repo_or_person():
             found += [f"{path.relative_to(ROOT)}: {word}" for word in BANNED if word.lower() in text.lower()]
             found += [f"{path.relative_to(ROOT)}: name" for _ in re.findall("Jo" + "ao(?!Ant)", text)]
     assert found == []
+
+
+@pytest.mark.parametrize("tracks", [None, "origin", "fork"])
+def test_a_fork_pr_from_the_branch_of_the_main_checkout_uses_it_only_when_it_tracks_the_fork(h, tracks):
+    path = h.add_repo(prs=[pr_node(1, fork="me/widgets", branch="master", threads=[("t1", False)])])
+    h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
+    if tracks:
+        h.fake.branch_remotes["master"] = tracks
+    url = pr_url(WIDGETS, 1)
+    if tracks == "fork":
+        assert h.run() == 0, h.out
+        assert placed(h.adds()) == [(str(path), "pr-widgets-1", "work")]
+        assert h.snapshot()[url] == ["t1"]
+    else:
+        assert h.run() == 1, h.out
+        assert len(h.failure_lines(url)) == 1, h.out
+        assert "does not track fork" in h.failure_lines(url)[0]
+        assert h.launches() == []
+        assert url not in (h.snapshot() or {})
+
+
+def two_apis(h):
+    one = h.add_repo("o1/api", prs=[asks(5, "o1/api")], where=h.checkouts / "o1-api")
+    two = h.add_repo("o2/api", prs=[asks(5, "o2/api")], where=h.checkouts / "o2-api")
+    return one, two
+
+
+def test_a_titled_session_counts_only_at_the_worktree_of_its_own_pr(h):
+    one, two = two_apis(h)
+    h.fake.sessions["work"] = [session("s-o1", "pr-api-5", path=wt(one, "feat/pr-5"))]
+    assert h.run() == 0, h.out
+    assert [send[4] for send in h.sends()] == ["s-o1"]
+    assert placed(h.adds()) == [(wt(two, "feat/pr-5"), "pr-api-5", "work")]
+    assert set(h.snapshot()) >= {pr_url("o1/api", 5), pr_url("o2/api", 5)}
+
+
+def test_two_repos_with_the_same_short_name_get_their_own_kickoff_files(h):
+    two_apis(h)
+    assert h.run() == 0, h.out
+    first, second = h.adds()
+    assert first.kickoff != second.kickoff
+    assert pr_url("o1/api", 5) in first.kickoff.read_text()
+    assert pr_url("o2/api", 5) in second.kickoff.read_text()
+
+
+def test_two_repos_with_the_same_short_name_get_their_own_review_kickoff_files(h):
+    h.add_repo("o1/api", review_only=True, review_prs=[review_node(1, "o1/api")], where=h.checkouts / "o1-api")
+    h.add_repo("o2/api", review_only=True, review_prs=[review_node(1, "o2/api")], where=h.checkouts / "o2-api")
+    assert h.run() == 0, h.out
+    first, second = h.adds()
+    assert first.kickoff != second.kickoff
+    assert pr_url("o1/api", 1) in first.kickoff.read_text()
+    assert pr_url("o2/api", 1) in second.kickoff.read_text()
+
+
+@pytest.mark.parametrize("kind", ["receive", "review"])
+def test_a_kickoff_that_is_not_confirmed_is_still_recorded_and_reported(h, kind):
+    if kind == "receive":
+        h.add_repo(prs=[asks(7)])
+        title, key, ids = "pr-widgets-7", pr_url(WIDGETS, 7), ["t7"]
+    else:
+        h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
+        title, key, ids = "review-revs", f"review:{pr_url('acme/revs', 1)}", [head_of(1)]
+    with_inbox(h)
+    h.fake.capture_rc = 1
+    assert h.run() == 0, h.out
+    assert h.lines_with("kickoff not confirmed") == [f"kickoff not confirmed in {title}"]
+    assert len(h.fake.captures) == 1
+    assert h.snapshot()[key] == ids
+    h.fake.capture_rc = 0
+    assert h.run() == 0, h.out
+    assert len(h.adds()) == 1
+
+
+def test_a_failed_add_counts_toward_the_launch_cap(h):
+    h.extra["launch_cap"] = 1
+    h.add_repo(prs=[asks(1), asks(2)])
+    h.fake.add_rc = 1
+    assert h.run() == 1, h.out
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert h.lines_with("defer") == [f"defer {pr_url(WIDGETS, 2)}: launch cap"]
+
+
+def test_a_message_that_starts_with_a_dash_is_passed_after_a_double_dash(h):
+    h.extra["receive_prompt"] = "-- {url}\n{items}"
+    path = h.add_repo(prs=[asks(7)])
+    h.fake.sessions["work"] = [session("s-seven", "pr-widgets-7", path=wt(path, "feat/pr-7"))]
+    assert h.run() == 0, h.out
+    (send,) = h.sends()
+    assert send[:6] == ["aoe", "send", "-p", "work", "s-seven", "--"]
+    assert send[6].startswith(f"-- {pr_url(WIDGETS, 7)}")
+
+
+def test_the_az_user_is_asked_once_per_org_and_azure_config_dir(h):
+    h.add_shop(prs=[ado_pr(101)])
+    h.add_ado(SHOP_ORG, SHOP_PROJECT, "other-api", prs=[ado_pr(102, creator=ME_LEDGER)])
+    assert h.run() == 0, h.out
+    shows = [env.get("AZURE_CONFIG_DIR", "") for cmd, env, _ in h.fake.az_calls if cmd[:3] == ["az", "account", "show"]]
+    assert len(shows) == 2
+    creators = {
+        option(cmd, "--repository"): option(cmd, "--creator")
+        for cmd, _, _ in h.fake.az_calls
+        if cmd[:4] == ["az", "repos", "pr", "list"]
+    }
+    assert creators == {SHOP_REPO: ME_SHOP, "other-api": ME_LEDGER}
+
+
+def test_kept_lines_of_a_profile_whose_every_item_failed_still_go_out(h):
+    h.add_repo(prs=[])
+    h.config_lines = ["repos[1] acme/missing: no git checkout"]
+    h.partial_profiles = {"p2"}
+    with_inbox(h)
+    h.write_state({"lines:p2": ["https://example.invalid/pull/9: kept line"]})
+    assert h.run() == 0, h.out
+    assert "kept line" in h.inbox()
+    assert "lines:p2" not in (h.snapshot() or {})

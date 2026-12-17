@@ -34,7 +34,7 @@ class Scheduler:
     def __init__(
         self,
         host_call: Callable[[str, dict[str, Any]], Any],
-        run_once: Callable[[Config, Path, datetime], RunResult],
+        run_once: Callable[[Config, Path, Callable[[], bool]], RunResult],
         load_config: Callable[[], Config],
         clock: Callable[[], datetime],
         state_dir: Path,
@@ -73,7 +73,7 @@ class Scheduler:
         try:
             cfg = self.load_config()
             self.frequency = timedelta(minutes=cfg.frequency_minutes)
-            result = self.run_once(cfg, self.state_dir, self.clock())
+            result = self.run_once(cfg, self.state_dir, lambda: False)
         except Exception as error:  # noqa: BLE001
             self.error = str(error)
             self.host_call("ui.notify", {"tone": "danger", "title": "PR Sweep run failed", "body": self.error})

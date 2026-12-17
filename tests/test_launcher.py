@@ -7,8 +7,8 @@ import pytest
 
 from pr_sweep import launcher
 from pr_sweep.config import Repo
-from pr_sweep.errors import Failed, NoRemote
-from pr_sweep.launcher import Ctx
+from pr_sweep.errors import Failed
+from pr_sweep.launcher import Ctx, Target
 from pr_sweep.models import Pr
 
 PROFILE = "work"
@@ -43,25 +43,34 @@ class World:
         self.remote_refs = {}
         self.add_rc = 0
         self.capture_outputs = [""]
+        self.capture_rc = 0
+        self.capture_seconds = 0.0
         self.captures = 0
         self.clock = 0.0
+        self.timeouts = []
+        self.ssh_command = None
+        self.tracking = {}
 
-    def run(self, cmd, env=None, cwd=None, timeout=60):  # noqa: ARG002
+    def run(self, cmd, env=None, timeout=60):
         cmd = [str(part) for part in cmd]
         self.calls.append((cmd, env))
+        self.timeouts.append((cmd, timeout))
         if cmd[:5] == ["aoe", "list", "--json", "--all", "-p"] and len(cmd) == 6:
             return done(0, json.dumps(self.sessions))
-        if cmd[:3] == ["aoe", "send", "-p"] and len(cmd) == 6:
+        if cmd[:3] == ["aoe", "send", "-p"] and len(cmd) == 7 and cmd[5] == "--":
             return done()
         if cmd[:2] == ["aoe", "add"]:
             if self.add_rc:
                 return done(self.add_rc, "", "add-boom")
             title = cmd[cmd.index("--title") + 1]
-            self.sessions.append(session("new-" + title, title, created="2026-12-17T08:00:00Z"))
+            self.sessions.append(session("new-" + title, title, created="2026-12-17T08:00:00Z", path=cmd[2]))
             return done()
         if cmd[:3] == ["aoe", "session", "capture"]:
             shown = self.capture_outputs[min(self.captures, len(self.capture_outputs) - 1)]
             self.captures += 1
+            self.clock += min(self.capture_seconds, timeout)
+            if self.capture_rc:
+                return done(self.capture_rc, "", "capture-boom")
             return done(0, shown)
         if cmd[:2] == ["git", "-C"]:
             self.git_calls.append((cmd[3:], env))
@@ -75,6 +84,10 @@ class World:
             return done(0, "".join(f"{n}\t{u} (fetch)\n{n}\t{u} (push)\n" for n, u in self.remotes.items()))
         if rest[0] == "fetch":
             return done()
+        if rest == ["config", "--get", "core.sshCommand"] and self.ssh_command:
+            return done(0, self.ssh_command + "\n")
+        if rest[:2] == ["config", "--get"] and rest[2] in self.tracking:
+            return done(0, self.tracking[rest[2]] + "\n")
         if rest[0] == "config":
             return done(1)
         if rest[0] == "rev-parse":
@@ -100,8 +113,11 @@ class World:
     def commands(self, *prefix):
         return [cmd for cmd, _ in self.calls if tuple(cmd[: len(prefix)]) == prefix]
 
-    def ctx(self, launch_cap=5, created=0):
-        return Ctx(dry_run=False, launch_cap=launch_cap, created=created, state_dir=self.state_dir, lines=[])
+    def ctx(self, created=0):
+        return Ctx(created=created, state_dir=self.state_dir)
+
+    def target(self, title="pr-widgets-9", where=None, kickoff=None):
+        return Target(PROFILE, title, where or Path(self.worktree("feat/pr-9")), kickoff or title)
 
     def repo(self):
         return Repo(repo="acme/widgets", path=self.repo_path, profile=PROFILE, gh_account="me-dev")
@@ -122,7 +138,7 @@ class World:
             head_repo=head_repo,
         )
 
-    def target(self, branch):
+    def worktree(self, branch):
         return f"{self.repo_path}-worktrees/{branch.replace('/', '-')}"
 
 
@@ -139,54 +155,81 @@ def world(tmp_path, monkeypatch):
     return world
 
 
-def test_find_session_picks_the_newest_live_session_of_the_profile_with_the_title(world):
+def test_find_session_picks_the_newest_live_session_of_the_profile_with_the_title(world, tmp_path):
+    where = tmp_path / "wt-existing"
     world.sessions = [
-        session("s-old", "pr-widgets-9", created="2026-12-13T08:00:00Z"),
-        session("s-new", "pr-widgets-9", created="2026-12-15T08:00:00Z"),
-        session("s-trashed", "pr-widgets-9", state="trashed", created="2026-12-16T08:00:00Z"),
-        session("s-other-profile", "pr-widgets-9", profile="p2", created="2026-12-16T09:00:00Z"),
+        session("s-old", "pr-widgets-9", created="2026-12-13T08:00:00Z", path=where),
+        session("s-new", "pr-widgets-9", created="2026-12-15T08:00:00Z", path=where),
+        session("s-trashed", "pr-widgets-9", state="trashed", created="2026-12-16T08:00:00Z", path=where),
+        session("s-other-profile", "pr-widgets-9", profile="p2", created="2026-12-16T09:00:00Z", path=where),
     ]
-    assert launcher.find_session(PROFILE, "pr-widgets-9", Path("/nowhere")) == "s-new"
+    assert launcher.find_session(PROFILE, "pr-widgets-9", where, "review-widgets") == "s-new"
 
 
 @pytest.mark.parametrize(
     ("label", "sessions", "expected"),
     [
         ("live session at the path", [session("s-path", "other", path="@")], "s-path"),
-        ("title beats the path", [session("s-path", "other", path="@"), session("s-title", "pr-widgets-9")], "s-title"),
+        (
+            "title beats the path",
+            [session("s-path", "other", path="@"), session("s-title", "pr-widgets-9", path="@")],
+            "s-title",
+        ),
+        ("titled session at another path", [session("s-title", "pr-widgets-9", path="@/elsewhere")], None),
+        ("titled session without a path", [session("s-title", "pr-widgets-9")], None),
+        ("titled session at a symlink to the path", [session("s-title", "pr-widgets-9", path="@-link")], "s-title"),
         ("trashed session at the path", [session("s-path", "other", state="trashed", path="@")], None),
         ("session of another profile at the path", [session("s-path", "other", profile="p2", path="@")], None),
         ("live session at another path", [session("s-path", "other", path="@/elsewhere")], None),
         ("live session without a path", [session("s-path", "other")], None),
+        ("this repo's review session at the path", [session("s-rev", "review-widgets", path="@")], None),
+        ("another repo's review session at the path", [session("s-rev", "review-gadgets", path="@")], "s-rev"),
     ],
 )
-def test_find_session_falls_back_to_the_live_session_at_the_worktree(world, tmp_path, label, sessions, expected):
+def test_find_session_only_counts_live_sessions_at_the_worktree(world, tmp_path, label, sessions, expected):
     where = tmp_path / "wt-existing"
+    where.mkdir()
+    Path(f"{where}-link").symlink_to(where)
     for item in sessions:
         if "path" in item:
             item["path"] = item["path"].replace("@", str(where))
     world.sessions = sessions
-    assert launcher.find_session(PROFILE, "pr-widgets-9", where) == expected, label
+    assert launcher.find_session(PROFILE, "pr-widgets-9", where, "review-widgets") == expected, label
     assert len(world.commands("aoe", "list")) == 1
 
 
-@pytest.mark.parametrize("by", ["title", "path"])
-def test_deliver_sends_to_the_live_session_found_by_title_or_worktree(world, tmp_path, by):
-    where = tmp_path / "wt-existing"
-    world.sessions = [session("s-10", "pr-widgets-9" if by == "title" else "other", path=where)]
+@pytest.mark.parametrize(
+    "listed",
+    [
+        [{"id": "s-1", "state": "live", "profile": PROFILE, "created_at": "x"}],
+        [{"id": "s-1", "state": "live", "profile": PROFILE, "title": "pr-widgets-9"}],
+        [{"state": "live", "profile": PROFILE, "title": "pr-widgets-9", "created_at": "x"}],
+        [{"id": 5, "state": "live", "profile": PROFILE, "title": "pr-widgets-9", "created_at": "x"}],
+        ["s-1"],
+    ],
+)
+def test_a_changed_aoe_list_shape_fails_instead_of_raising(world, listed):
+    world.sessions = listed
+    with pytest.raises(Failed, match="unexpected answer"):
+        launcher.find_session(PROFILE, "pr-widgets-9", Path("/nowhere"), "review-widgets")
+
+
+def test_deliver_sends_to_the_session_it_is_given_after_a_double_dash(world):
     ctx = world.ctx()
-    assert launcher.deliver(PROFILE, "pr-widgets-9", where, "fix the thread", ctx) is True
-    assert world.commands("aoe", "send") == [["aoe", "send", "-p", PROFILE, "s-10", "fix the thread"]]
+    assert launcher.deliver(world.target(), "-fix the thread", ctx, "s-10") is True
+    assert world.commands("aoe", "send") == [["aoe", "send", "-p", PROFILE, "s-10", "--", "-fix the thread"]]
     assert world.commands("aoe", "add") == []
+    assert world.commands("aoe", "list") == []
     assert ctx.created == 0
 
 
 def test_deliver_without_a_session_writes_the_kickoff_and_adds_one_confirmed_in_the_capture(world):
-    where = Path(world.target("feat/pr-9"))
-    kickoff = world.state_dir / "pr-widgets-9.md"
+    where = Path(world.worktree("feat/pr-9"))
+    kickoff = world.state_dir / "pr-acme--widgets-9.md"
     world.capture_outputs = ["", "", f"Read {kickoff} and execute it"]
     ctx = world.ctx()
-    assert launcher.deliver(PROFILE, "pr-widgets-9", where, "fix the thread\n", ctx) is True
+    target = world.target(kickoff="pr-acme--widgets-9")
+    assert launcher.deliver(target, "fix the thread\n", ctx, None) is True
     assert kickoff.read_text() == "fix the thread\n"
     prompt = f"Read {kickoff} and execute it. Follow its instructions exactly. Start now."
     assert world.commands("aoe", "add") == [
@@ -223,45 +266,71 @@ def test_deliver_without_a_session_writes_the_kickoff_and_adds_one_confirmed_in_
 
 
 def test_deliver_finds_the_kickoff_name_in_a_capture_that_wrapped_it(world):
-    where = Path(world.target("feat/pr-9"))
     world.capture_outputs = ["Read /x/state/pr-wid\ngets-9.md and ex\necute it"]
-    assert launcher.deliver(PROFILE, "pr-widgets-9", where, "text", world.ctx()) is True
+    assert launcher.deliver(world.target(), "text", world.ctx(), None) is True
 
 
-@pytest.mark.parametrize("failure", ["add fails", "kickoff never shows"])
-def test_deliver_returns_false_and_gives_up_after_seventy_seconds_when_the_launch_is_not_confirmed(world, failure):
-    where = Path(world.target("feat/pr-9"))
+def test_a_kickoff_that_never_shows_is_unconfirmed_after_exactly_seventy_seconds_of_captures(world):
     world.capture_outputs = ["a login prompt and nothing else"]
-    world.add_rc = 1 if failure == "add fails" else 0
-    assert launcher.deliver(PROFILE, "pr-widgets-9", where, "text", world.ctx()) is False
-    assert len(world.commands("aoe", "add")) == 1
-    if failure == "kickoff never shows":
-        assert 60 <= world.clock <= 80
-    else:
-        assert world.captures == 0
+    assert launcher.deliver(world.target(), "text", world.ctx(), None) is False
+    assert world.clock == launcher.CONFIRM_SECONDS
+    assert world.captures == launcher.CONFIRM_SECONDS
 
 
-def test_deliver_stops_creating_at_the_launch_cap_but_still_sends(world, tmp_path):
-    world.capture_outputs = ["pr-a.md pr-b.md pr-c.md"]
-    world.sessions = [session("s-live", "pr-live")]
-    ctx = world.ctx(launch_cap=2)
-    titles = ("pr-a", "pr-b", "pr-c", "pr-live")
-    results = [launcher.deliver(PROFILE, title, tmp_path / title, "text", ctx) for title in titles]
-    assert results == [True, True, False, True]
-    assert [cmd[cmd.index("--title") + 1] for cmd in world.commands("aoe", "add")] == ["pr-a", "pr-b"]
-    assert [cmd[4] for cmd in world.commands("aoe", "send")] == ["s-live"]
-    assert ctx.created == 2
+def test_a_failing_capture_stops_the_confirmation_at_once(world):
+    world.capture_rc = 1
+    assert launcher.deliver(world.target(), "text", world.ctx(), None) is False
+    assert world.captures == 1
+    assert world.clock == 0
+
+
+def test_a_hanging_capture_never_runs_past_the_confirmation_deadline(world):
+    world.capture_outputs = ["nothing yet"]
+    world.capture_seconds = 60
+    assert launcher.deliver(world.target(), "text", world.ctx(), None) is False
+    assert world.clock <= launcher.CONFIRM_SECONDS + 1
+    captures = [timeout for cmd, timeout in world.timeouts if cmd[:3] == ["aoe", "session", "capture"]]
+    assert captures[0] == launcher.CONFIRM_SECONDS
+    assert sum(min(60, timeout) for timeout in captures) <= launcher.CONFIRM_SECONDS
+
+
+def test_a_session_that_does_not_show_after_the_add_is_unconfirmed(world, monkeypatch):
+    inner = world.run
+    monkeypatch.setattr(
+        launcher,
+        "run",
+        lambda cmd, env=None, timeout=60: done(0, "[]") if cmd[:2] == ["aoe", "list"] else inner(cmd, env, timeout),
+    )
+    ctx = world.ctx()
+    assert launcher.deliver(world.target(), "text", ctx, None) is False
+    assert world.captures == 0
+    assert ctx.created == 1
+
+
+def test_a_failed_add_raises_and_still_counts_as_an_attempt(world):
+    world.add_rc = 1
+    ctx = world.ctx()
+    with pytest.raises(Failed, match="add-boom"):
+        launcher.deliver(world.target(), "text", ctx, None)
+    assert ctx.created == 1
+    assert world.captures == 0
+
+
+def test_the_add_gets_a_longer_timeout(world):
+    world.capture_outputs = ["pr-widgets-9.md"]
+    launcher.deliver(world.target(), "text", world.ctx(), None)
+    assert [timeout for cmd, timeout in world.timeouts if cmd[:2] == ["aoe", "add"]] == [launcher.SLOW_SECONDS]
 
 
 def test_ensure_worktree_fetches_without_prompting_and_adds_it_with_slashes_turned_to_dashes(world):
     pr = world.pr(branch="fix/deep/er")
-    assert launcher.ensure_worktree(world.repo(), pr) == Path(world.target("fix/deep/er"))
-    assert world.target("fix/deep/er").endswith("widgets-worktrees/fix-deep-er")
+    assert launcher.ensure_worktree(world.repo(), pr) == Path(world.worktree("fix/deep/er"))
+    assert world.worktree("fix/deep/er").endswith("widgets-worktrees/fix-deep-er")
     (fetch,) = world.git_verbs("fetch")
     assert fetch[-2:] == ["origin", "fix/deep/er"]
     env = next(env for rest, env in world.git_calls if rest[0] == "fetch")
     assert (env or {}).get("GIT_TERMINAL_PROMPT") == "0"
-    assert world.git_verbs("worktree", "add") == [["worktree", "add", world.target("fix/deep/er"), "fix/deep/er"]]
+    assert world.git_verbs("worktree", "add") == [["worktree", "add", world.worktree("fix/deep/er"), "fix/deep/er"]]
 
 
 def test_ensure_worktree_reuses_the_worktree_that_has_the_branch_checked_out(world, tmp_path):
@@ -294,13 +363,13 @@ def test_ensure_worktree_builds_a_fork_pr_from_the_remote_naming_its_head_repo(w
     world.remotes["upstream"] = "git@github.com:someone/widgets.git"
     world.remotes["fork"] = "git@github.com:me/widgets.git"
     pr = world.pr(branch="feat/pr-1", head_repo="me/widgets")
-    assert launcher.ensure_worktree(world.repo(), pr) == Path(world.target("feat/pr-1"))
+    assert launcher.ensure_worktree(world.repo(), pr) == Path(world.worktree("feat/pr-1"))
     (fetch,) = world.git_verbs("fetch")
     assert "fork" in fetch[1:]
     assert "origin" not in fetch[1:]
     assert "feat/pr-1" in " ".join(fetch)
     (add,) = world.git_verbs("worktree", "add")
-    assert world.target("feat/pr-1") in add
+    assert world.worktree("feat/pr-1") in add
     assert any(part.endswith("fork/feat/pr-1") for part in add)
 
 
@@ -319,7 +388,49 @@ def test_ensure_worktree_fast_forwards_a_fork_pr_from_the_fork_remote_ref(world)
 def test_ensure_worktree_fails_on_a_fork_pr_whose_head_repo_no_remote_names(world):
     world.remotes["fork"] = "git@github.com:me/widgets.git"
     pr = world.pr(branch="feat/pr-1", head_repo="ghost/widgets")
-    with pytest.raises(NoRemote, match="ghost/widgets"):
+    with pytest.raises(Failed, match="ghost/widgets"):
         launcher.ensure_worktree(world.repo(), pr)
     assert world.git_verbs("fetch") == []
     assert world.git_verbs("worktree", "add") == []
+
+
+def test_the_fetch_gets_a_longer_timeout(world):
+    launcher.ensure_worktree(world.repo(), world.pr())
+    assert [timeout for cmd, timeout in world.timeouts if "fetch" in cmd] == [launcher.SLOW_SECONDS]
+
+
+@pytest.mark.parametrize(
+    ("env_command", "configured", "expected"),
+    [
+        (None, None, "ssh -o BatchMode=yes"),
+        (None, "ssh -i ~/.ssh/work", "ssh -i ~/.ssh/work -o BatchMode=yes"),
+        ("ssh -v", "ssh -i ~/.ssh/work", "ssh -v -o BatchMode=yes"),
+    ],
+)
+def test_the_fetch_keeps_the_ssh_command_and_adds_batch_mode(world, monkeypatch, env_command, configured, expected):
+    if env_command:
+        monkeypatch.setenv("GIT_SSH_COMMAND", env_command)
+    else:
+        monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
+    world.ssh_command = configured
+    launcher.ensure_worktree(world.repo(), world.pr())
+    env = next(env for rest, env in world.git_calls if rest[0] == "fetch")
+    assert env["GIT_SSH_COMMAND"] == expected
+
+
+@pytest.mark.parametrize(("tracks", "reused"), [(None, False), ("origin", False), ("fork", True)])
+def test_a_fork_pr_reuses_a_worktree_on_its_branch_only_when_the_branch_tracks_the_fork(world, tracks, reused):
+    world.remotes["fork"] = "git@github.com:me/widgets.git"
+    if tracks:
+        world.tracking["branch.main.remote"] = tracks
+    pr = world.pr(branch="main", head_repo="me/widgets")
+    if reused:
+        assert launcher.worktree_for(world.repo(), pr) == world.repo_path
+    else:
+        with pytest.raises(Failed, match="local main does not track fork"):
+            launcher.worktree_for(world.repo(), pr)
+
+
+def test_a_fork_pr_whose_head_repo_is_gone_never_reuses_a_worktree(world):
+    with pytest.raises(Failed, match="head repo is gone"):
+        launcher.worktree_for(world.repo(), world.pr(branch="main", head_repo=""))
