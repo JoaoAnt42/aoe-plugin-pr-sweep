@@ -309,7 +309,8 @@ def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
     title = title_of(repo, pr)
     try:
         where = launcher.worktree_for(repo, pr) or launcher.worktree_target(repo, pr)
-        session = launcher.find_session(profile, title, where, review_title(repo))
+        live = launcher.find_session(profile, title, where, review_title(repo))
+        session = live.id if live else None
         shown = ", ".join(item.text for item in detail)
         ctx.say(f"{pr.url} send to {session}: {shown}" if session else f"{pr.url} receive: {shown}")
         if not session and blocked(ctx, profile, pr.url):
@@ -414,7 +415,7 @@ def review_repo(ctx: Context, repo: Repo) -> None:
     if not due:
         return
     try:
-        if launcher.review_session_live(repo.profile, repo.path, review_title(repo)):
+        if launcher.review_session(repo.profile, repo.path, review_title(repo)) is not None:
             for review in due:
                 review_hold(ctx, review, repo)
             return
