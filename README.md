@@ -246,7 +246,11 @@ gate = "AWS_PROFILE=prod aws sts get-caller-identity && tsh status"
 
 Start with `followup_dry_run` on. Read the `would` lines in the Follow-ups pane, then turn it off.
 
-If you already send follow-ups with another tool, copy what it sent into `followups.json` first, or each follow-up goes out a second time. The format is under "State".
+If another tool already sends your follow-ups, do this before you turn `followup_dry_run` off, or each follow-up goes out twice:
+
+1. Stop the other tool, for example `systemctl --user disable --now follow-sweep.timer`.
+2. Carry over what it sent: for each item a source prints that the other tool already sent with the same `when` and `what`, add `"<source name>:<id>": ["<when>\u0000<what>"]` to `followups.json`. `follow-sweep` keeps its own as `"sent:<id>": "<when>\u0000<what>"` in `~/.local/state/follow-sweep/state.json`, so rename the key and wrap the value in a list. The format is under "State".
+3. Turn `followup_dry_run` off.
 
 ## Dry run
 

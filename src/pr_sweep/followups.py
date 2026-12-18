@@ -123,7 +123,7 @@ class _Run:
             self.fresh.setdefault(source.profile, []).extend((source, item) for item in new)
         elif items:
             self.lines.append(f"{source.name}: nothing new")
-        elif not skipped:
+        elif not skipped and not stderr:
             self.lines.append(f"{source.name}: nothing due")
 
     def deliver(self, profile: str, found: list[tuple[Source, FollowUp]]) -> bool:

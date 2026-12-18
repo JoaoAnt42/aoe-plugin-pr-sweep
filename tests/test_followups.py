@@ -68,6 +68,13 @@ def test_a_source_with_nothing_due_or_nothing_new_opens_no_session(h):
     assert h.all_launches() == []
 
 
+def test_an_empty_list_with_stderr_notes_shows_the_notes_and_not_nothing_due(h):
+    h.add_source("aws", [], err="67 skip: gh auth expired")
+    assert h.run_followups() == 0, h.out
+    assert "aws: 67 skip: gh auth expired" in h.lines
+    assert "aws: nothing due" not in h.lines
+
+
 def test_an_open_source_runs_once_in_its_path_and_every_valid_new_item_is_sent(h):
     path = h.add_source("aws", [item("1"), item("2", what="read the log")], gate="aws-gate")
     assert h.run_followups() == 0, h.out
