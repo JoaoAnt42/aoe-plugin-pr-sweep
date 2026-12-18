@@ -274,6 +274,7 @@ The plugin starts with `dry_run` on. The follow-up job has its own switch, `foll
 - Calls no `aoe add`, no `aoe send` and no `git worktree add`.
 - Writes no `state.json` and prunes nothing from it.
 - Records one "would" line in `status.json` for each message it would have sent, and for the first session it would have opened in each profile. Later sessions in that profile get the defer line a real run would show.
+- Shows the `stalled ...` line for each stalled session, and sends and records nothing for it.
 
 A closed [gate](#gate) turns a run into a dry run too.
 
@@ -323,8 +324,26 @@ Every inbox message starts with the same header. It says the inbox only reports 
 After the header, a message has up to three blocks. A block with nothing in it is left out.
 
 - `Handled by a session, in this run:` has one line per PR or review the run sent to a session or opened one for.
-- `Needs you:` has one line per PR whose red CI hit `ci_rounds`: `<url>: red CI after N rounds, needs you`.
+- `Needs you:` has one line per PR whose red CI hit `ci_rounds`: `<url>: red CI after N rounds, needs you`. It also has one line per stalled session, see below.
 - The ready list, when it changed.
+
+A stalled session is a live session PR Sweep opened (`pr-<repo>-<number>` or `review-<repo>`) that can't work. Its line is:
+
+```
+<title> (<id8>, profile <p>): <reason>. It still blocks new sessions in profile <p>; archive it to free the profile.
+```
+
+The reason is one of these:
+
+- `the agent exited`: the session's status is `error`.
+- `stopped`: the status is `stopped`, so the tmux session is gone.
+- `hit a usage limit`, `billing: credit balance too low`, `signed out` or `API error <code>`: the session is `idle` and its pane ends with that error.
+
+A session in any other status, or an idle one with no error at the bottom of its pane, gets no line. Your inbox session and your own sessions are never checked.
+
+A line is sent once for each session and reason. If the session recovers and stalls again, it is sent again. A new reason for the same session is sent too. No text from the session's pane is ever passed on, only the fixed reason, because the pane can hold text from a PR.
+
+To find the reason, the run calls `aoe session show --json` for each live session it opened. For an idle one it also calls `aoe session capture` and reads the last 15 non-empty lines. A Claude turn killed by an API error leaves the session idle, so only the pane tells it apart from a finished one.
 
 The lines under "Handled by a session" name the session:
 
@@ -385,6 +404,8 @@ A profile gets one session at a time:
 - A deferred PR is not recorded, so the next run looks at it again. The run status shows `defer <url>: profile <p> busy with <title>`, or `defer <repo>: ...` for a review batch.
 - Sends to a PR's existing session still happen.
 - Archive or delete a finished session to free its profile.
+- A stalled session (see [What the inbox says](#what-the-inbox-says)) still blocks its profile. Each run shows `stalled <title> (<id8>, profile <p>): <reason>` in the home pane while it stays that way.
+- New feedback for a PR whose own session exited or stopped is held, not sent and not recorded. The run status shows `defer <url>: session <title> (<id8>) is stalled`. Archive the session and the next run handles the PR as usual.
 - Inbox sessions and your own sessions don't count.
 
 Because sessions are created through the CLI and not through the host's plugin session calls, they bypass the host's plugin session limits (profile binding, structured sessions only, 5 active per plugin). They run as terminal sessions in whichever profile you set on the repository item. That is why the plugin requests `process.spawn`.
@@ -395,6 +416,7 @@ State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-
 
 - `state.json` records what has been sent, so a PR isn't sent twice. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `status.json` holds the last and next run times and the last run's lines.
+- `state.json` also has a `stalled:<profile>:<session id>` key for each stalled session already sent. Its value is the list of reasons sent. The key is dropped when the session is no longer stalled, or when its profile is no longer configured.
 - `followups.json` records what the follow-up job sent. It maps `<source name>:<id>` to a list of `<when>`, a NUL character, then `<what>`. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `followups-status.json` holds the same for the follow-up job.
 - `kickoffs/` holds the kickoff files. Nothing prunes them yet.
