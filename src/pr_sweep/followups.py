@@ -11,8 +11,8 @@ from pr_sweep.launcher import Ctx, Target
 from pr_sweep.proc import run
 from pr_sweep.providers import reason
 from pr_sweep.routing import load_state, save_state
-from pr_sweep.scheduler import PANE_LINE_CHARS, _clip
-from pr_sweep.sweep import RunResult
+from pr_sweep.scheduler import PANE_LINE_CHARS, clip
+from pr_sweep.sweep import RunResult, would_line
 
 STATE_FILE = "followups.json"
 GATE_SECONDS = 30
@@ -94,6 +94,8 @@ class _Run:
         self.failures = 0
         self.fresh: dict[str, list[tuple[Source, FollowUp]]] = {}
         self.where: dict[str, Path] = {}
+        for source in cfg.followups:
+            self.where.setdefault(source.profile, source.path)
 
     def fail(self, line: str) -> None:
         self.lines.append(line)
@@ -108,35 +110,28 @@ class _Run:
         if result.returncode:
             self.fail(f"{source.name}: {reason(result)}")
             return
+        stderr = [line.strip() for line in result.stderr.splitlines() if line.strip()]
+        self.lines.extend(clip(f"{source.name}: {line}", PANE_LINE_CHARS) for line in stderr[:STDERR_LINES])
         try:
             items, skipped = parse_items(source.name, result.stdout)
         except Failed as error:
             self.fail(f"{source.name}: {error}")
             return
         self.lines.extend(skipped)
-        stderr = [line.strip() for line in result.stderr.splitlines() if line.strip()]
-        self.lines.extend(_clip(f"{source.name}: {line}", PANE_LINE_CHARS) for line in stderr[:STDERR_LINES])
         new = [item for item in items if _stamp(item) not in self.state.get(f"{source.name}:{item.id}", [])]
         if new:
-            self.where.setdefault(source.profile, source.path)
             self.fresh.setdefault(source.profile, []).extend((source, item) for item in new)
         elif items:
             self.lines.append(f"{source.name}: nothing new")
         elif not skipped:
             self.lines.append(f"{source.name}: nothing due")
 
-    @staticmethod
-    def _would(profile: str, title: str, session: str | None) -> str:
-        if session:
-            return f"would send to {session} ({title})"
-        return f"would open session {title} in profile {profile}"
-
     def deliver(self, profile: str, found: list[tuple[Source, FollowUp]]) -> bool:
         title = f"followups-{profile}"
         try:
             session = launcher.find_inbox(profile, title)
             if self.cfg.followup_dry_run:
-                self.lines.append(self._would(profile, title, session))
+                self.lines.append(would_line(profile, title, session))
                 return True
             text = _text(self.cfg, profile, [item for _, item in found])
             target = Target(profile, title, self.where[profile], title)

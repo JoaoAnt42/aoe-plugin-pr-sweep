@@ -181,11 +181,15 @@ def _load_repos(raw: Any, cfg: Config) -> None:
         try:
             cfg.repos.append(_build_repo(item))
         except ValueError as error:
-            cfg.lines.append(f"{label} {_text(item.get('repo'))}: {error}".replace(" :", ":"))
+            cfg.lines.append(_item_problem(label, item.get("repo"), error))
             if profile:
                 cfg.partial_profiles.add(profile)
     if not raw:
         cfg.lines.append("no repos configured")
+
+
+def _item_problem(label: str, name: Any, error: ValueError) -> str:
+    return f"{label} {_text(name)}".rstrip() + f": {error}"
 
 
 def _build_source(item: dict[str, Any], taken: set[str]) -> Source:
@@ -226,7 +230,7 @@ def _load_followups(raw: Any, cfg: Config) -> None:
         try:
             found = _build_source(item, taken)
         except ValueError as error:
-            cfg.followup_lines.append(f"{label} {_text(item.get('name'))}: {error}".replace(" :", ":"))
+            cfg.followup_lines.append(_item_problem(label, item.get("name"), error))
             continue
         taken.add(found.name)
         cfg.followups.append(found)

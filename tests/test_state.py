@@ -59,6 +59,12 @@ def test_a_state_file_that_is_not_a_map_of_string_lists_fails_and_is_left_alone(
     assert path.read_text() == text
 
 
+def test_a_state_file_of_the_wrong_shape_says_it_must_map_keys_to_lists_of_ids(tmp_path):
+    (tmp_path / "state.json").write_text('{"u": "x"}')
+    with pytest.raises(Failed, match=r"state\.json must map keys to lists of ids"):
+        load_state(tmp_path)
+
+
 def test_save_writes_a_temp_file_and_replaces_the_state_file_in_one_step(tmp_path):
     path = tmp_path / "state.json"
     path.write_text('{"old": ["x"]}')

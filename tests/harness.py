@@ -10,7 +10,7 @@ from typing import NamedTuple
 from unittest import mock
 from urllib.parse import quote
 
-from pr_sweep import config, launcher, proc, sweep
+from pr_sweep import config, followups, launcher, proc, sweep
 from pr_sweep.config import Config, Repo
 from pr_sweep.providers import ado, github
 
@@ -934,8 +934,6 @@ class FollowHarness(Harness):
         )
 
     def run_followups(self, stop=None):
-        from pr_sweep import followups
-
         cfg = self.follow_config()
         with ExitStack() as stack:
             for module in (proc, config, launcher, followups):

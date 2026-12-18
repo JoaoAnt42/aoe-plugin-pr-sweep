@@ -40,7 +40,7 @@ def _stamp(moment: datetime | None, fmt: str) -> str:
     return moment.strftime(fmt) if moment else NEVER
 
 
-def _clip(text: str, limit: int) -> str:
+def clip(text: str, limit: int) -> str:
     data = text.encode()
     return text if len(data) <= limit else data[: limit - 3].decode(errors="ignore") + "..."
 
@@ -49,7 +49,7 @@ def _recent(lines: list[str]) -> tuple[list[str], int]:
     shown: list[str] = []
     used = 0
     for line in reversed(lines[-PANE_LINES:]):
-        cut = _clip(line, PANE_LINE_CHARS)
+        cut = clip(line, PANE_LINE_CHARS)
         used += len(cut.encode())
         if used > PANE_TEXT_BYTES:
             break
@@ -186,7 +186,7 @@ class Scheduler:
         return None
 
     def _notify(self, title: str, body: str) -> None:
-        self.host_call("ui.notify", {"tone": "danger", "title": title, "body": _clip(body, NOTIFY_BODY_BYTES)})
+        self.host_call("ui.notify", {"tone": "danger", "title": title, "body": clip(body, NOTIFY_BODY_BYTES)})
 
     def _load_status(self) -> None:
         try:
@@ -233,7 +233,7 @@ class Scheduler:
         if self.running:
             blocks.append({"kind": "note", "text": "Running now", "tone": "info"})
         if self.error:
-            text = _clip(f"Last run failed: {self.error}", PANE_LINE_CHARS)
+            text = clip(f"Last run failed: {self.error}", PANE_LINE_CHARS)
             blocks.append({"kind": "note", "text": text, "tone": "danger"})
         fmt = "%Y-%m-%d %H:%M"
         blocks.append({"kind": "row", "label": "Last run", "value": _stamp(self.last_run_at, fmt)})

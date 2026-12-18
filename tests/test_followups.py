@@ -5,6 +5,7 @@ from unittest import mock
 import pytest
 from harness import FollowHarness, asks, flat, session
 
+from pr_sweep import followups
 from pr_sweep.errors import Failed
 from pr_sweep.scheduler import PANE_LINE_CHARS
 
@@ -22,12 +23,6 @@ def h(tmp_path):
 
 def item(item_id, what=CHECK, when="Now", context="due: now"):
     return {"id": item_id, "what": what, "when": when, "context": context}
-
-
-def followups():
-    from pr_sweep import followups as module
-
-    return module
 
 
 def sections(text):
@@ -143,6 +138,20 @@ def test_every_open_source_of_a_profile_goes_in_one_text_to_its_session(h, live_
         assert work.kickoff.read_text() == work_text
 
 
+@pytest.mark.parametrize("first_answer", ["gate-closed", "nothing-new"])
+def test_a_new_session_opens_at_its_profile_first_source_path_even_when_that_source_sends_nothing(h, first_answer):
+    first = h.add_source("aws", [item("a1")], profile="work", gate="aws-gate")
+    h.add_source("db", [item("b1")], profile="work")
+    if first_answer == "gate-closed":
+        h.fake.shell["aws-gate"] = (3, "", "")
+    else:
+        h.write_followups({"aws:a1": [f"Now{NUL}{CHECK}"]})
+    assert h.run_followups() == 0, h.out
+    [work] = h.fake.launch_log
+    assert sorted(sections(work.kickoff.read_text())) == ["b1"]
+    assert work.path == str(first)
+
+
 def test_a_launched_session_whose_kickoff_is_not_confirmed_is_still_recorded(h):
     h.add_source("aws", [item("1")])
     h.fake.capture_rc = 1
@@ -227,7 +236,7 @@ def test_malformed_items_are_skipped_with_a_line_and_the_rest_are_still_sent(h):
 
 
 def test_parse_items_returns_valid_items_and_a_line_for_each_skipped_one():
-    parsed, lines = followups().parse_items(
+    parsed, lines = followups.parse_items(
         "src",
         json.dumps(
             [
@@ -242,7 +251,7 @@ def test_parse_items_returns_valid_items_and_a_line_for_each_skipped_one():
             ]
         ),
     )
-    assert parsed == [followups().FollowUp("1", CHECK, "Now", "due: now"), followups().FollowUp("7", "x", "", "")]
+    assert parsed == [followups.FollowUp("1", CHECK, "Now", "due: now"), followups.FollowUp("7", "x", "", "")]
     assert [line.split()[:3] for line in lines] == [["src:", "item", str(index)] for index in range(1, 7)]
     for line, word in zip(lines, ["object", "id", "what", "id", "when", "context"], strict=True):
         assert word in line
@@ -251,7 +260,7 @@ def test_parse_items_returns_valid_items_and_a_line_for_each_skipped_one():
 @pytest.mark.parametrize("stdout", ["<html>nope</html>", "", '{"id": "1"}', "null"])
 def test_parse_items_raises_failed_when_the_whole_output_is_unusable(stdout):
     with pytest.raises(Failed):
-        followups().parse_items("src", stdout)
+        followups.parse_items("src", stdout)
 
 
 def test_each_non_empty_stderr_line_of_a_source_that_exits_zero_becomes_a_run_line_up_to_twenty(h):
@@ -264,6 +273,13 @@ def test_each_non_empty_stderr_line_of_a_source_that_exits_zero_becomes_a_run_li
     assert "db: db-warn-1" in h.lines
     assert "db: db-warn-2" in h.lines
     assert not any(line.rstrip() == "aws:" for line in h.lines)
+
+
+def test_the_stderr_of_a_source_that_exits_zero_with_unusable_output_still_becomes_run_lines(h):
+    h.add_source("aws", out="<html>login</html>", err="redirected to sign-in")
+    assert h.run_followups() == 1
+    assert "aws: redirected to sign-in" in h.lines
+    assert any(line.startswith("aws: output is not JSON") for line in h.lines)
 
 
 def test_a_long_stderr_line_is_clipped_like_other_pane_lines(h):
