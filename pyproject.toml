@@ -1,6 +1,6 @@
 [project]
 name = "pr-sweep"
-description = "Sweeps your PRs on GitHub and Azure DevOps on a schedule and hands the ones that need you to aoe sessions."
+description = "Sweeps your PRs on GitHub, Azure DevOps and GitLab on a schedule and hands the ones that need you to aoe sessions."
 dynamic = ["version"]
 readme = "README.md"
 requires-python = ">=3.11"
