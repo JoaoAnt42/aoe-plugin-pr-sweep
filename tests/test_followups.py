@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 import pytest
@@ -113,8 +114,8 @@ def test_a_gate_that_does_not_exit_zero_closes_its_source_and_the_next_run_tries
     h.add_source("aws", [item("1")], gate="aws-gate")
     h.fake.shell["aws-gate"] = answer
     assert h.run_followups() == 0, h.out
-    assert f"aws: gate closed ({shown})" in h.lines
-    assert [call[0] for call in h.fake.shell_calls] == ["aws-gate"]
+    assert f"aws: 1 due, held (gate closed: {shown})" in h.lines
+    assert [call[0] for call in h.fake.shell_calls] == ["aws-gate", "aws-source"]
     assert h.fake.delivered == []
     assert not h.followups_file.exists()
     h.fake.shell["aws-gate"] = (0, "", "")
@@ -440,3 +441,83 @@ def test_a_stop_between_sources_runs_no_further_source_and_ends_with_the_stopped
     assert [call[0] for call in h.fake.shell_calls] == ["aws-source"]
     assert HOME not in [title for title, _ in h.fake.delivered]
     assert h.lines[-1] == STOPPED
+
+
+def days_ago(days):
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
+def stamped(*ids):
+    return {f"aws:{item_id}": [f"Now{NUL}{CHECK}"] for item_id in ids}
+
+
+def test_an_item_still_listed_is_sent_again_with_a_re_sent_line_once_its_last_delivery_is_older_than_the_window(h):
+    h.add_source("aws", [item("old"), item("recent"), item("new")])
+    long_ago = days_ago(10)
+    last_one = days_ago(1)
+    h.write_followups({**stamped("old", "recent"), "aws:old@sent": [long_ago], "aws:recent@sent": [last_one]})
+    assert h.run_followups() == 0, h.out
+    [text] = h.texts(WORK)
+    found = sections(text)
+    assert sorted(found) == ["new", "old"]
+    assert f"re-sent: delivered {long_ago[:10]}, still open" in found["old"]
+    assert "re-sent" not in found["new"]
+    state = h.sent_state()
+    assert state["aws:recent@sent"] == [last_one]
+    assert state["aws:new@sent"] != [] and len(state["aws:new@sent"]) == 1
+    [renewed] = state["aws:old@sent"]
+    assert renewed != long_ago
+    assert abs(
+        datetime.fromisoformat(renewed).replace(tzinfo=None) - datetime.now(UTC).replace(tzinfo=None)
+    ) < timedelta(days=1)
+    assert f"Now{NUL}{CHECK}" in state["aws:old"]
+
+
+def test_a_dry_run_records_no_delivery_time_for_a_re_send(h):
+    h.follow_dry_run = True
+    h.add_source("aws", [item("old")])
+    kept = {**stamped("old"), "aws:old@sent": [days_ago(10)]}
+    h.write_followups(kept)
+    assert h.run_followups() == 0, h.out
+    assert len(h.lines_with("would")) == 1
+    assert h.fake.delivered == []
+    assert h.sent_state() == kept
+
+
+def test_a_follow_ups_file_from_0_6_0_without_delivery_times_loads_and_re_sends_once(h):
+    h.add_source("aws", [item("1"), item("2")])
+    h.write_followups(stamped("1", "2"))
+    assert h.run_followups() == 0, h.out
+    [text] = h.texts(WORK)
+    assert sorted(sections(text)) == ["1", "2"]
+    state = h.sent_state()
+    assert {len(state[f"aws:{item_id}@sent"]) for item_id in ("1", "2")} == {1}
+    assert h.run_followups() == 0, h.out
+    assert len(h.texts(WORK)) == 1
+    assert "aws: nothing new" in h.lines
+
+
+def test_a_closed_gate_counts_what_it_would_have_delivered_and_the_next_open_run_delivers_it(h):
+    h.add_source("aws", [item("old"), item("recent"), item("new")], gate="aws-gate")
+    h.add_source("db", [item("1")], gate="db-gate")
+    h.fake.shell["aws-gate"] = (3, "", "")
+    h.fake.shell["db-gate"] = (3, "", "")
+    last_one = days_ago(1)
+    kept = {
+        **stamped("old", "recent"),
+        "aws:old@sent": [days_ago(10)],
+        "aws:recent@sent": [last_one],
+        "db:1": [f"Now{NUL}{CHECK}"],
+        "db:1@sent": [last_one],
+    }
+    h.write_followups(kept)
+    assert h.run_followups() == 0, h.out
+    assert "aws: 2 due, held (gate closed: exit 3)" in h.lines
+    assert "db: nothing due (gate closed: exit 3)" in h.lines
+    assert [call[0] for call in h.fake.shell_calls] == ["aws-gate", "aws-source", "db-gate", "db-source"]
+    assert h.fake.delivered == []
+    assert h.sent_state() == kept
+    h.fake.shell["aws-gate"] = (0, "", "")
+    assert h.run_followups() == 0, h.out
+    [text] = h.texts(WORK)
+    assert sorted(sections(text)) == ["new", "old"]
