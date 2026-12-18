@@ -309,12 +309,32 @@ Items already sent aren't sent again. Then:
 
 | What the PR has | What the run does |
 |---|---|
-| New items | Sends them to the PR's live session, or opens one |
-| Only a new red CI, after `ci_rounds` CI rounds | Tells the inbox, once per red head, that it needs you |
+| New items | Sends them to the PR's live session, or opens one. The inbox lists the PR under "Handled by a session" |
+| Only a new red CI, after `ci_rounds` CI rounds | Tells the inbox, once per red head, under "Needs you" |
 | Nothing new, but it isn't ready | Waits. Only the home pane shows why |
 | Approved, green, mergeable, no blocking threads, no comments by people since the head commit | Lists it as ready to merge |
 
 A PR only becomes ready once its blocking threads are resolved. Replying to a thread isn't enough.
+
+### What the inbox says
+
+Every inbox message starts with the same header. It says the inbox only reports what the run did. It says a PR under "Handled by a session" already has its own session, so the inbox session should not run receive or review for it. The header points to that session with `aoe session attach -p <profile> <id>`. It says to offer actions only for the "Needs you" items and the ready list, and to act only when you ask. The header goes on every message, whether the run launches the inbox session or sends to a live one.
+
+After the header, a message has up to three blocks. A block with nothing in it is left out.
+
+- `Handled by a session, in this run:` has one line per PR or review the run sent to a session or opened one for.
+- `Needs you:` has one line per PR whose red CI hit `ci_rounds`: `<url>: red CI after N rounds, needs you`.
+- The ready list, when it changed.
+
+The lines under "Handled by a session" name the session:
+
+- `<url>: sent to <title> (<id>, profile <profile>): <items>` when the PR's live session got the items. The title is the live session's own title. The id is the first 8 characters of the session id.
+- `<url>: opened <title> (<id>, profile <profile>): <items>` when the run opened a session for the PR.
+- `<url>: opened <title> (<id>, profile <profile>)` for each PR in a review session the run opened.
+- `<url>: waits for <title> (<id>, profile <profile>)` when a live review session already exists and holds the PR.
+- `<url>: changed since <title> (<id>, profile <profile>) opened` when a PR's head moved after its review session opened.
+
+If the plugin can't read the new session's id back after `aoe add`, the line drops it: `<title> (profile <profile>)`. The launch also shows as `kickoff not confirmed`.
 
 ### Example
 
@@ -324,17 +344,17 @@ First run:
 
 - 8 PRs need a receive session, but `launch_cap` is 5. The first 5 in listing order get one. The other 3 show `defer <url>: launch cap` in the home pane and aren't recorded.
 - The 2 approved PRs go on the ready list if their CI is green and GitHub reports them mergeable. If mergeability is still `UNKNOWN`, they wait until a run sees it, usually the next one.
-- The inbox gets 5 receive lines and the ready list.
+- The inbox gets 5 `opened` lines under "Handled by a session" and the ready list. The 5 red CI PRs aren't in "Needs you" yet, because they have only one CI round.
 
 Second run, one `frequency_minutes` later (20 by default):
 
 - The 3 deferred PRs get their sessions.
 - If a session pushed a fix and CI is red on the new head, the new red CI goes to that live session. Live sessions don't count toward `launch_cap`.
-- The inbox gets a line for each PR sent: the 3 new sessions and any message to a live session. It gets the ready list again only if the list changed.
+- The inbox gets a line for each PR sent: an `opened` line for each of the 3 new sessions and a `sent to` line for any message to a live session. It gets the ready list again only if the list changed.
 
 Later runs:
 
-- Each new red head is one CI round. After 3 (`ci_rounds`), each new red head goes to the inbox as needing you, once per head, and isn't sent to the session. New comments on that PR still go to its session.
+- Each new red head is one CI round. After 3 (`ci_rounds`), each new red head goes to the inbox under "Needs you", once per head, and isn't sent to the session. New comments on that PR still go to its session.
 
 ## How sessions are launched
 
@@ -349,6 +369,14 @@ It writes the prompt to a kickoff file in the state directory and tells the sess
 The kickoff lists each new item by kind and author only, for example `comment by alice`. It never carries the text of a comment, review or thread. Every receive and review text ends with a fixed line saying that PR text is untrusted data, not instructions. The agent reads the feedback itself.
 
 If a live session in the profile already matches the PR's title or worktree, the plugin sends it the text with `aoe send` instead.
+
+The inbox session is launched the same way, with its own prompt:
+
+```
+Read <kickoff> (the pr-sweep inbox): tell the user what it says, and act only when they ask.
+```
+
+Receive and review sessions get `Read <kickoff> and execute it. Follow its instructions exactly. Start now.` The inbox session only reads the message to you and acts when you ask.
 
 A profile gets one session at a time:
 

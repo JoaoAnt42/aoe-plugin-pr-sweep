@@ -583,7 +583,7 @@ class Fake:
     def add(self, cmd):
         path, profile, title, prompt = cmd[2], option(cmd, "-p"), option(cmd, "--title"), option(cmd, "--prompt")
         self.state_at_launch.append(self.h.launch_snapshot())
-        named = re.match(r"Read (\S+) and execute it", prompt or "")
+        named = re.match(r"Read (\S+?)(?: and execute it| \(the pr-sweep inbox\))", prompt or "")
         kickoff = Path(named.group(1)) if named else Path("/nonexistent")
         text = kickoff.read_text() if kickoff.is_file() else ""
         self.kickoffs[title] = text

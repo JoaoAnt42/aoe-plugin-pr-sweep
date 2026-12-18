@@ -16,6 +16,7 @@ from pr_sweep.providers import reason, typed
 
 CONFIRM_SECONDS = 70
 SLOW_SECONDS = 180
+EXECUTE_PROMPT = "Read {kickoff} and execute it. Follow its instructions exactly. Start now."
 
 
 @dataclass(kw_only=True)
@@ -23,6 +24,7 @@ class Ctx:
     state_dir: Path
     created: int = 0
     opened: dict[str, str] = field(default_factory=dict)
+    landed: str | None = None
 
 
 class Target(NamedTuple):
@@ -30,6 +32,7 @@ class Target(NamedTuple):
     title: str
     path: Path
     kickoff: str
+    prompt: str = EXECUTE_PROMPT
 
 
 class Live(NamedTuple):
@@ -65,9 +68,14 @@ def _at(session: Live, path: Path) -> bool:
     return session.path is not None and os.path.realpath(session.path) == os.path.realpath(path)
 
 
-def _titled(live: list[Live], title: str) -> str | None:
+def _newest(live: list[Live], title: str) -> Live | None:
     titled = [session for session in live if session.title == title]
-    return max(titled, key=lambda session: session.created_at).id if titled else None
+    return max(titled, key=lambda session: session.created_at) if titled else None
+
+
+def _titled(live: list[Live], title: str) -> str | None:
+    newest = _newest(live, title)
+    return newest.id if newest else None
 
 
 def find_inbox(profile: str, title: str) -> str | None:
@@ -79,13 +87,17 @@ def busy_title(profile: str, owned: Callable[[str], bool]) -> str | None:
     return max(mine, key=lambda session: session.created_at).title if mine else None
 
 
-def find_session(profile: str, title: str, path: Path, review_title: str) -> str | None:
-    here = [session for session in _live_sessions(profile) if _at(session, path)]
-    return _titled(here, title) or next((session.id for session in here if session.title != review_title), None)
+def _here(profile: str, path: Path) -> list[Live]:
+    return [session for session in _live_sessions(profile) if _at(session, path)]
 
 
-def review_session_live(profile: str, path: Path, title: str) -> bool:
-    return any(_at(session, path) and session.title == title for session in _live_sessions(profile))
+def find_session(profile: str, title: str, path: Path, review_title: str) -> Live | None:
+    here = _here(profile, path)
+    return _newest(here, title) or next((session for session in here if session.title != review_title), None)
+
+
+def review_session(profile: str, path: Path, title: str) -> str | None:
+    return _titled(_here(profile, path), title)
 
 
 def _git(
@@ -203,13 +215,14 @@ def _kickoff_landed(profile: str, session_id: str, kickoff: Path) -> bool:
 
 
 def launch(target: Target, text: str, ctx: Ctx) -> bool:
+    ctx.landed = None
     kickoff = ctx.state_dir / f"{target.kickoff}.md"
     try:
         kickoff.parent.mkdir(parents=True, exist_ok=True)
         kickoff.write_text(text)
     except OSError as error:
         raise Failed(f"cannot write {kickoff}: {error}") from error
-    prompt = f"Read {kickoff} and execute it. Follow its instructions exactly. Start now."
+    prompt = target.prompt.format(kickoff=kickoff)
     ctx.created += 1
     ctx.opened[target.profile] = target.title
     added = run(
@@ -233,10 +246,11 @@ def launch(target: Target, text: str, ctx: Ctx) -> bool:
     if added.returncode:
         raise Failed(f"launch failed: {reason(added)}")
     try:
-        here = [session for session in _live_sessions(target.profile) if _at(session, target.path)]
+        here = _here(target.profile, target.path)
     except Failed:
         return False
     created_id = _titled(here, target.title)
+    ctx.landed = created_id
     return created_id is not None and _kickoff_landed(target.profile, created_id, kickoff)
 
 
