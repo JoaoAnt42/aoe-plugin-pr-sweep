@@ -47,7 +47,7 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `frequency_minutes` | 20 | Minutes between runs (1 to 1440). Changing it restarts the countdown. |
 | `dry_run` | on | Computes everything and lists what it would do, but launches nothing and records nothing as sent. |
 | `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
-| `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
+| `review_prompt` | `Review the pull request {url}. Draft your review, show it, and go on to the next; post nothing until the user says so. Never check out its branch in this checkout. Run its code (tests, builds, scripts) only if the PR's author_association in the GitHub API is OWNER, MEMBER or COLLABORATOR, and then in a git worktree of its own; otherwise, and for every Azure DevOps or GitLab PR, review the diff only and say so.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. Globs on the plain login: GitHub App logins have no `[bot]` suffix, so list them as `coderabbitai`. See below. |
 | `gh_path` | `gh` | The `gh` executable to run. |
 | `gitlab_hosts` | `gitlab.com` | Hosts whose `origin` remotes count as GitLab, such as a self-managed server. Case-insensitive. Empty means no GitLab repositories. See [GitLab (experimental)](#gitlab-experimental). |

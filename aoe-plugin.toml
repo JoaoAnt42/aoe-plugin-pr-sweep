@@ -142,7 +142,7 @@ label = "Review prompt"
 description = "Sent for each other-author PR due for review. {url} and {repo} are replaced."
 type = "string"
 multiline = true
-default = "Review the pull request {url} and leave your review on it."
+default = "Review the pull request {url}. Draft your review, show it, and go on to the next; post nothing until the user says so. Never check out its branch in this checkout. Run its code (tests, builds, scripts) only if the PR's author_association in the GitHub API is OWNER, MEMBER or COLLABORATOR, and then in a git worktree of its own; otherwise, and for every Azure DevOps or GitLab PR, review the diff only and say so."
 
 [[settings]]
 key = "ignore_logins"
