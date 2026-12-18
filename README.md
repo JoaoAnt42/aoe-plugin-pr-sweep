@@ -12,7 +12,9 @@ Every run it does this for each repository you list:
 
 ## See it
 
-The video is an illustration of a run, with made-up repositories. It isn't a recording of PR Sweep. For a longer walk through, see the [slides](docs/media/pr-sweep-slides.pdf).
+https://github.com/user-attachments/assets/ceb8526b-efc3-4df6-86fc-04c16b547a54
+
+The video is an illustration of a run, with made-up repositories, not a recording of a real one. The [slides](docs/media/pr-sweep-slides.pdf) go through it in more detail.
 
 ## Requirements
 
