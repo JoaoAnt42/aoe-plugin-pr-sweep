@@ -562,6 +562,7 @@ def test_a_line_drops_the_session_id_and_the_launch_stays_unconfirmed_when_the_n
         h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
         link = pr_url("acme/revs", 1)
         title, tail, key, ids = "review-revs", "", f"review:{link}", [head_of(1)]
+    with_inbox(h)
     h.fake.list_script = [(0, "[]", ""), (0, "[]", ""), after_add]
     assert h.run() == 0, h.out
     line = f"{link}: opened {title} (profile work){tail}"
