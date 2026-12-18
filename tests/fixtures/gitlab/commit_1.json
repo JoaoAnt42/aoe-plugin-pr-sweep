@@ -1,0 +1,38 @@
+{
+  "id": "7139b8376b705a5985dcecf9adf5554bc1d37a35",
+  "short_id": "7139b837",
+  "created_at": "2026-12-18T12:21:31.000+00:00",
+  "parent_ids": [
+    "7094d1c5e7b4ec1a332e82799630432e36ad620d"
+  ],
+  "title": "feat: feedback",
+  "message": "feat: feedback\n",
+  "author_name": "PR Sweep fixtures",
+  "author_email": null,
+  "authored_date": "2026-12-18T12:21:31.000+00:00",
+  "committer_name": "PR Sweep fixtures",
+  "committer_email": null,
+  "committed_date": "2026-12-18T12:21:31.000+00:00",
+  "trailers": {},
+  "extended_trailers": {},
+  "web_url": "https://gitlab.com/me-dev/pr-sweep-fixtures/-/commit/7139b8376b705a5985dcecf9adf5554bc1d37a35",
+  "stats": {
+    "additions": 1,
+    "deletions": 0,
+    "total": 1
+  },
+  "status": "failed",
+  "project_id": 90476046,
+  "last_pipeline": {
+    "id": 3218048477,
+    "iid": 1,
+    "project_id": 90476046,
+    "sha": "7139b8376b705a5985dcecf9adf5554bc1d37a35",
+    "ref": "feat/feedback",
+    "status": "failed",
+    "source": "external",
+    "created_at": "2026-12-18T12:22:07.307Z",
+    "updated_at": "2026-12-18T12:22:07.453Z",
+    "web_url": "https://gitlab.com/me-dev/pr-sweep-fixtures/-/pipelines/3218048477"
+  }
+}

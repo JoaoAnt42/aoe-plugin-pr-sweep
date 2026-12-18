@@ -1,0 +1,37 @@
+[
+  {
+    "id": "74a6aaf8fa3f1ea347fc6057dc05910348db81cc",
+    "individual_note": true,
+    "resolvable": false,
+    "notes": [
+      {
+        "id": 4520626778,
+        "type": null,
+        "body": "added 1 commit\n\n<ul><li>27c650046723a6f69c125dbeaab4c37a4c4cf907 - feat: running follow-up</li></ul>\n\n[Compare with previous version](/me-dev/pr-sweep-fixtures/-/merge_requests/6/diffs?diff_id=2289134170&start_sha=fc347ff25acecd5383e671845895efe5f2da085d)",
+        "author": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "created_at": "2026-12-18T12:23:05.245Z",
+        "updated_at": "2026-12-18T12:23:05.246Z",
+        "system": true,
+        "noteable_id": 591480387,
+        "noteable_type": "MergeRequest",
+        "project_id": 90476046,
+        "resolvable": false,
+        "confidential": false,
+        "internal": false,
+        "imported": false,
+        "imported_from": "none",
+        "noteable_iid": 6,
+        "commands_changes": {}
+      }
+    ]
+  }
+]

@@ -69,3 +69,9 @@ def test_the_manifest_declares_the_followups_run_now_call_and_the_second_home_pa
     assert sorted(calls) == ["followups_run_now", "run_now"]
     home_panes = [entry["id"] for entry in MANIFEST["ui"] if entry["slot"] == "home-pane"]
     assert sorted(home_panes) == ["pr_sweep_followups_pane", "pr_sweep_pane"]
+
+
+def test_the_manifest_declares_gitlab_hosts_as_a_string_list_defaulting_to_gitlab_dot_com():
+    assert SETTINGS["gitlab_hosts"]["type"] == "string_list"
+    assert SETTINGS["gitlab_hosts"]["default"] == ["gitlab.com"]
+    assert "gitlab_hosts" in worker.SETTING_KEYS

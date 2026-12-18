@@ -1,0 +1,37 @@
+[
+  {
+    "id": "75c6db5920c6f3305fa79e3a514dddb24ace9d6a",
+    "individual_note": true,
+    "resolvable": false,
+    "notes": [
+      {
+        "id": 4520620322,
+        "type": null,
+        "body": "approved this merge request",
+        "author": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "created_at": "2026-12-18T12:22:14.566Z",
+        "updated_at": "2026-12-18T12:22:14.585Z",
+        "system": true,
+        "noteable_id": 591480355,
+        "noteable_type": "MergeRequest",
+        "project_id": 90476046,
+        "resolvable": false,
+        "confidential": false,
+        "internal": false,
+        "imported": false,
+        "imported_from": "none",
+        "noteable_iid": 2,
+        "commands_changes": {}
+      }
+    ]
+  }
+]

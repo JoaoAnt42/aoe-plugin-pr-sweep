@@ -1,0 +1,11 @@
+{
+  "id": 1001,
+  "username": "me-dev",
+  "public_email": null,
+  "name": "Me Dev",
+  "state": "active",
+  "locked": false,
+  "avatar_url": null,
+  "web_url": "https://gitlab.com/me-dev",
+  "bot": false
+}

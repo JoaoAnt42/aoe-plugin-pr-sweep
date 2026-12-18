@@ -1,0 +1,195 @@
+[
+  {
+    "id": "fea651ac0cc4801c94d4475fc8bf9433f3087688",
+    "individual_note": false,
+    "resolvable": true,
+    "resolved": false,
+    "notes": [
+      {
+        "id": 4520619762,
+        "type": "DiscussionNote",
+        "body": "Please rename this file.",
+        "author": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "created_at": "2026-12-18T12:22:10.206Z",
+        "updated_at": "2026-12-18T12:22:10.206Z",
+        "system": false,
+        "noteable_id": 591480343,
+        "noteable_type": "MergeRequest",
+        "project_id": 90476046,
+        "resolvable": true,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "confidential": false,
+        "internal": false,
+        "imported": false,
+        "imported_from": "none",
+        "noteable_iid": 1,
+        "commands_changes": {}
+      },
+      {
+        "id": 4520620121,
+        "type": "DiscussionNote",
+        "body": "Which name do you want?",
+        "author": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "created_at": "2026-12-18T12:22:13.128Z",
+        "updated_at": "2026-12-18T12:22:13.128Z",
+        "system": false,
+        "noteable_id": 591480343,
+        "noteable_type": "MergeRequest",
+        "project_id": 90476046,
+        "resolvable": true,
+        "resolved": false,
+        "resolved_by": null,
+        "resolved_at": null,
+        "confidential": false,
+        "internal": false,
+        "imported": false,
+        "imported_from": "none",
+        "noteable_iid": 1,
+        "commands_changes": {}
+      }
+    ]
+  },
+  {
+    "id": "08c3b56924fa6bdff67efd9d401cfb5a566068d3",
+    "individual_note": false,
+    "resolvable": true,
+    "resolved": true,
+    "notes": [
+      {
+        "id": 4520619835,
+        "type": "DiscussionNote",
+        "body": "Typo in the title.",
+        "author": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "created_at": "2026-12-18T12:22:10.845Z",
+        "updated_at": "2026-12-18T12:22:12.481Z",
+        "system": false,
+        "noteable_id": 591480343,
+        "noteable_type": "MergeRequest",
+        "project_id": 90476046,
+        "resolvable": true,
+        "resolved": true,
+        "resolved_by": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "resolved_at": "2026-12-18T12:22:12.481Z",
+        "confidential": false,
+        "internal": false,
+        "imported": false,
+        "imported_from": "none",
+        "noteable_iid": 1,
+        "commands_changes": {}
+      },
+      {
+        "id": 4520619900,
+        "type": "DiscussionNote",
+        "body": "Fixed.",
+        "author": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "created_at": "2026-12-18T12:22:11.448Z",
+        "updated_at": "2026-12-18T12:22:12.481Z",
+        "system": false,
+        "noteable_id": 591480343,
+        "noteable_type": "MergeRequest",
+        "project_id": 90476046,
+        "resolvable": true,
+        "resolved": true,
+        "resolved_by": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "resolved_at": "2026-12-18T12:22:12.481Z",
+        "confidential": false,
+        "internal": false,
+        "imported": false,
+        "imported_from": "none",
+        "noteable_iid": 1,
+        "commands_changes": {}
+      }
+    ]
+  },
+  {
+    "id": "7c3314795507c423e47b663324454431710e0e7a",
+    "individual_note": true,
+    "resolvable": false,
+    "notes": [
+      {
+        "id": 4520620234,
+        "type": null,
+        "body": "Looks close, one more pass.",
+        "author": {
+          "id": 1001,
+          "username": "me-dev",
+          "public_email": null,
+          "name": "Me Dev",
+          "state": "active",
+          "locked": false,
+          "avatar_url": null,
+          "web_url": "https://gitlab.com/me-dev"
+        },
+        "created_at": "2026-12-18T12:22:13.829Z",
+        "updated_at": "2026-12-18T12:22:13.829Z",
+        "system": false,
+        "noteable_id": 591480343,
+        "noteable_type": "MergeRequest",
+        "project_id": 90476046,
+        "resolvable": false,
+        "confidential": false,
+        "internal": false,
+        "imported": false,
+        "imported_from": "none",
+        "noteable_iid": 1,
+        "commands_changes": {}
+      }
+    ]
+  }
+]

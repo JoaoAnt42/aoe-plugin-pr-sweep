@@ -10,7 +10,7 @@ from pr_sweep.errors import Failed
 from pr_sweep.launcher import Ctx, Target
 from pr_sweep.models import Item, Pr, Review
 from pr_sweep.proc import run
-from pr_sweep.providers import ado, github, one_line, reason, summary
+from pr_sweep.providers import ado, github, gitlab, one_line, reason, summary
 from pr_sweep.routing import feedback, load_state, prune_state, review_due, route, save_state
 
 INBOX = (
@@ -93,16 +93,11 @@ def lines_key(profile: str) -> str:
 
 
 def url_prefix(repo: Repo) -> str:
-    return ado.url_prefix(repo) if repo.host == "ado" else f"https://github.com/{repo.name}/pull/"
-
-
-def az_prefix(repo: Repo) -> str:
-    pairs = (("AZURE_CONFIG_DIR", repo.azure_config_dir), ("AZURE_EXTENSION_DIR", repo.azure_extension_dir))
-    return "".join(f"{key}={value} " for key, value in pairs if value)
+    return HOSTS[repo.host].url_prefix(repo)
 
 
 def az_line(repo: Repo) -> str:
-    prefix = az_prefix(repo).strip() if repo.host == "ado" else ""
+    prefix = ado.az_prefix(repo).strip()
     return f"\nPrefix every az command with `{prefix}`.\n" if prefix else ""
 
 
@@ -123,13 +118,7 @@ def review_text(ctx: Context, due: list[Review], repo: Repo) -> str:
 def merge_step(pr: Pr, repo: Repo) -> str:
     if repo.merge_command:
         return f"run `{repo.merge_command.replace('{url}', pr.url)}`"
-    if repo.host == "ado":
-        squash = " --squash true" if pr.squash else ""
-        return (
-            f"run `{az_prefix(repo)}az repos pr update --id {pr.number} --status completed "
-            f"--org {repo.org_url}{squash}`"
-        )
-    return f"run `gh pr merge {pr.url}` with the merge method the repo allows"
+    return HOSTS[repo.host].merge_step(pr, repo)
 
 
 def github_token(ctx: Context, repo: Repo) -> str | None:
@@ -143,11 +132,10 @@ def github_token(ctx: Context, repo: Repo) -> str | None:
     return ctx.tokens[account]
 
 
-def ado_user(ctx: Context, repo: Repo) -> str:
-    key = (repo.org_url, repo.azure_config_dir, repo.azure_extension_dir)
+def cached_user(ctx: Context, key: tuple[str, str, str], lookup: Callable[[], str]) -> str:
     if key not in ctx.users:
         try:
-            ctx.users[key] = ado.az_user(repo)
+            ctx.users[key] = lookup()
         except Failed as error:
             ctx.users[key] = error
     found = ctx.users[key]
@@ -156,13 +144,7 @@ def ado_user(ctx: Context, repo: Repo) -> str:
     return found
 
 
-def fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str], list[str]] | None:
-    if repo.host == "ado":
-        user = ado_user(ctx, repo)
-        if mine:
-            return ado.list_mine(repo, ctx.cfg, user)
-        reviews, failures = ado.list_others(repo, ctx.cfg, user)
-        return reviews, failures, []
+def github_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str], list[str]] | None:
     token = github_token(ctx, repo)
     if token is None:
         return None
@@ -170,6 +152,57 @@ def fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str]
         return github.list_mine(repo, ctx.cfg, token)
     reviews, failures = github.list_others(repo, ctx.cfg, token)
     return reviews, failures, []
+
+
+def ado_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str], list[str]] | None:
+    key = (repo.org_url, repo.azure_config_dir, repo.azure_extension_dir)
+    user = cached_user(ctx, key, lambda: ado.az_user(repo))
+    if mine:
+        return ado.list_mine(repo, ctx.cfg, user)
+    reviews, failures = ado.list_others(repo, ctx.cfg, user)
+    return reviews, failures, []
+
+
+def gitlab_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str], list[str]] | None:
+    key = ("gitlab", repo.gitlab_host, "")
+    user = cached_user(ctx, key, lambda: gitlab.glab_user(repo))
+    if mine:
+        return gitlab.list_mine(repo, ctx.cfg, user)
+    reviews, failures = gitlab.list_others(repo, ctx.cfg, user)
+    return reviews, failures, []
+
+
+def github_merge_step(pr: Pr, _repo: Repo) -> str:
+    return f"run `gh pr merge {pr.url}` with the merge method the repo allows"
+
+
+def ado_merge_step(pr: Pr, repo: Repo) -> str:
+    squash = " --squash true" if pr.squash else ""
+    return (
+        f"run `{ado.az_prefix(repo)}az repos pr update --id {pr.number} --status completed "
+        f"--org {repo.org_url}{squash}`"
+    )
+
+
+def gitlab_merge_step(pr: Pr, repo: Repo) -> str:
+    return f"run `glab mr merge {pr.number} -R https://{repo.gitlab_host}/{repo.name}`"
+
+
+class Host(NamedTuple):
+    url_prefix: Callable[[Repo], str]
+    merge_step: Callable[[Pr, Repo], str]
+    fetch: Callable[..., tuple[list[Any], list[str], list[str]] | None]
+
+
+HOSTS = {
+    "github": Host(lambda repo: f"https://github.com/{repo.name}/pull/", github_merge_step, github_fetch),
+    "ado": Host(ado.url_prefix, ado_merge_step, ado_fetch),
+    "gitlab": Host(gitlab.url_prefix, gitlab_merge_step, gitlab_fetch),
+}
+
+
+def fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str], list[str]] | None:
+    return HOSTS[repo.host].fetch(ctx, repo, mine=mine)
 
 
 def list_repo(ctx: Context, repo: Repo, *, mine: bool) -> Listing | None:

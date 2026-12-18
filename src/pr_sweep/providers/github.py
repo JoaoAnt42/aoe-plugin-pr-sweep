@@ -1,5 +1,4 @@
 import os
-from datetime import datetime
 from typing import Any
 
 from pr_sweep.config import Config, Repo
@@ -10,6 +9,7 @@ from pr_sweep.providers import (
     SHAPE_ERRORS,
     collect,
     is_bot,
+    moment,
     one_line,
     parse_json,
     reason,
@@ -96,13 +96,6 @@ def gh_token(repo: Repo, cfg: Config) -> str:
     if result.returncode or not token:
         raise Failed(f"no gh token for {repo.gh_account}: {reason(result)}")
     return token
-
-
-def moment(node: Any, key: str) -> datetime:
-    value = datetime.fromisoformat(typed(node, str, key))
-    if value.tzinfo is None:
-        raise Failed(f"{key} has no timezone")
-    return value
 
 
 def note_of(item: Any, kind: str) -> Note:

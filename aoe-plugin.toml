@@ -10,7 +10,7 @@ name = "PR Sweep"
 version = "0.3.0"
 api_version = 38
 aoe_version = ">=1.28.0, <2.0.0"
-description = "Sweeps your PRs on GitHub and Azure DevOps on a schedule and hands the ones that need you to aoe sessions."
+description = "Sweeps your PRs on GitHub and Azure DevOps, and your merge requests on GitLab (experimental), on a schedule and hands the ones that need you to aoe sessions."
 
 capabilities = [
     "runtime.worker",
@@ -31,7 +31,7 @@ type = "object_list"
 [[settings.fields]]
 key = "repo"
 label = "Repository"
-description = "owner/name on GitHub, project/name on Azure DevOps. Must match the checkout's origin."
+description = "owner/name on GitHub, project/name on Azure DevOps, the full path on GitLab. Must match the checkout's origin."
 type = "string"
 required = true
 
@@ -73,7 +73,7 @@ default = false
 [[settings.fields]]
 key = "merge_command"
 label = "Merge command"
-description = "Command shown in the ready list for this repository. {url} is replaced with the PR's url. Empty uses gh pr merge or az repos pr update."
+description = "Command shown in the ready list for this repository. {url} is replaced with the PR's url. Empty uses gh pr merge, az repos pr update or glab mr merge (GitLab is experimental)."
 type = "string"
 default = ""
 
@@ -150,6 +150,13 @@ label = "Ignored commenters"
 description = "Logins whose comments need no action. Globs allowed, case-insensitive."
 type = "string_list"
 default = ["*[bot]"]
+
+[[settings]]
+key = "gitlab_hosts"
+label = "GitLab hosts"
+description = "Hosts whose origin remotes count as GitLab, for example a self-managed server. Case-insensitive. Empty means no GitLab repositories."
+type = "string_list"
+default = ["gitlab.com"]
 
 [[settings]]
 key = "launch_cap"
