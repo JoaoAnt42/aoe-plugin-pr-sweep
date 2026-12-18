@@ -448,6 +448,9 @@ class Fake:
         self.captures = []
         self.capture_text = None
         self.capture_rc = 0
+        self.statuses = {}
+        self.show_results = {}
+        self.shows = []
         self.unexpected = []
         self.gate_result = (0, "", "")
         self.gate_calls = []
@@ -525,6 +528,8 @@ class Fake:
             if self.list_result:
                 return done(*self.list_result)
             return done(0, json.dumps([s for group in self.sessions.values() for s in group]))
+        elif cmd[:4] == ["aoe", "session", "show", "--json"] and cmd[4] == "-p" and len(cmd) == 7:
+            return self.show(cmd)
         elif cmd[:3] == ["aoe", "session", "capture"]:
             return self.capture(cmd)
         elif cmd[:3] == ["aoe", "send", "-p"] and len(cmd) == 7 and cmd[5] == "--":
@@ -595,9 +600,17 @@ class Fake:
         self.sessions.setdefault("created", []).append(session("new-" + title, title, profile=profile, path=path))
         return done(0, "")
 
+    def show(self, cmd):
+        self.shows.append(cmd)
+        if cmd[6] in self.show_results:
+            return self.show_results[cmd[6]]
+        return done(0, json.dumps({"id": cmd[6], "status": self.statuses.get(cmd[6], "running")}))
+
     def capture(self, cmd):
         self.captures.append(cmd)
         shown = self.capture_text
+        if isinstance(shown, dict):
+            shown = shown.get(cmd[5], "")
         if shown is None:
             created = [s for s in self.sessions.get("created", []) if s["id"] == cmd[5]]
             logged = [launch for launch in self.launch_log if created and launch.title == created[0]["title"]]

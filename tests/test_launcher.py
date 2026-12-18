@@ -46,6 +46,7 @@ class World:
         self.capture_outputs = [""]
         self.capture_rc = 0
         self.capture_seconds = 0.0
+        self.shown = done(0, json.dumps({"status": "running"}))
         self.captures = 0
         self.clock = 0.0
         self.timeouts = []
@@ -66,6 +67,8 @@ class World:
             title = cmd[cmd.index("--title") + 1]
             self.sessions.append(session("new-" + title, title, created="2026-12-17T08:00:00Z", path=cmd[2]))
             return done()
+        if cmd[:4] == ["aoe", "session", "show", "--json"]:
+            return self.shown
         if cmd[:3] == ["aoe", "session", "capture"]:
             shown = self.capture_outputs[min(self.captures, len(self.capture_outputs) - 1)]
             self.captures += 1
@@ -602,3 +605,66 @@ def test_a_fork_pr_reuses_a_worktree_on_its_branch_only_when_the_branch_tracks_t
 def test_a_fork_pr_whose_head_repo_is_gone_never_reuses_a_worktree(world):
     with pytest.raises(Failed, match="head repo is gone"):
         launcher.worktree_for(world.repo(), world.pr(branch="main", head_repo=""))
+
+
+def shown(status):
+    return done(0, json.dumps({"status": status}))
+
+
+def last_lines(error, after=0):
+    return "\n".join(["some output", error, "", *["working on it"] * after])
+
+
+@pytest.mark.parametrize(
+    ("status", "pane", "capture_rc", "expected", "captured"),
+    [
+        ("error", "", 0, "the agent exited", False),
+        ("Error", "", 0, "the agent exited", False),
+        ("stopped", "API Error: 529 overloaded", 0, "stopped", False),
+        ("running", "You've hit your limit", 0, None, False),
+        ("waiting", "You've hit your limit", 0, None, False),
+        ("unknown", "You've hit your limit", 0, None, False),
+        ("idle", last_lines("You've hit your limit \u00b7 resets 3pm"), 0, "hit a usage limit", True),
+        ("IDLE", last_lines("Claude AI usage limit reached|1734567890"), 0, "hit a usage limit", True),
+        ("idle", last_lines("Credit balance is too low"), 0, "billing: credit balance too low", True),
+        ("idle", last_lines("API Error: 401 OAuth access token is invalid."), 0, "signed out", True),
+        ("idle", last_lines("Invalid API key \u00b7 Please run /login"), 0, "signed out", True),
+        ("idle", last_lines("OAuth token has expired"), 0, "signed out", True),
+        ("idle", last_lines("API Error: 529 {secret overloaded body}"), 0, "API error 529", True),
+        ("idle", last_lines("You've hit your limit", after=14), 0, "hit a usage limit", True),
+        ("idle", last_lines("You've hit your limit", after=15), 0, None, True),
+        ("idle", "we may hit a rate limit if we poll this often", 0, None, True),
+        ("idle", "all done, waiting for review", 0, None, True),
+        ("idle", "", 0, None, True),
+        ("idle", "You've hit your limit", 1, launcher.UNREAD, True),
+    ],
+)
+def test_stall_reason_is_a_fixed_reason_from_the_status_and_the_last_lines_of_an_idle_pane(
+    world, status, pane, capture_rc, expected, captured
+):
+    world.shown = shown(status)
+    world.capture_outputs = [pane]
+    world.capture_rc = capture_rc
+    assert launcher.stall_reason(PROFILE, "s-1") == expected
+    assert world.captures == int(captured)
+    assert world.commands("aoe", "session", "show") == [["aoe", "session", "show", "--json", "-p", PROFILE, "s-1"]]
+    if captured:
+        assert world.commands("aoe", "session", "capture") == [
+            ["aoe", "session", "capture", "-p", PROFILE, "s-1", "--strip-ansi", "-n", "200"]
+        ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (done(1, "", "show-boom"), "show-boom"),
+        (done(0, "not json"), "unexpected answer"),
+        (done(0, json.dumps({"state": "idle"})), "unexpected answer"),
+        (done(0, json.dumps({"status": 5})), "unexpected answer"),
+    ],
+)
+def test_stall_reason_fails_when_aoe_session_show_fails_or_has_no_string_status(world, answer, message):
+    world.shown = answer
+    with pytest.raises(Failed, match=message):
+        launcher.stall_reason(PROFILE, "s-1")
+    assert world.captures == 0

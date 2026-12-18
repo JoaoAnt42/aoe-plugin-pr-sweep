@@ -56,7 +56,8 @@ class Context:
     tokens: dict[str, str | None] = field(default_factory=dict)
     users: dict[tuple[str, str, str], str | Failed] = field(default_factory=dict)
     ready: dict[str, list[tuple[Pr, Repo]]] = field(default_factory=dict)
-    capped: dict[str, list[tuple[str, list[str]]]] = field(default_factory=dict)
+    needs: dict[str, list[tuple[str, list[str], str]]] = field(default_factory=dict)
+    checked: set[str] = field(default_factory=set)
     partial: set[str] = field(default_factory=set)
 
     def say(self, line: str) -> None:
@@ -311,9 +312,10 @@ def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
         ctx.ready.setdefault(profile, []).append((pr, repo))
         return
     if kind == "capped":
+        line = f"{pr.url}: red CI after {cfg.ci_rounds} rounds, needs you"
         ctx.say(f"{pr.url} wait: red CI after {cfg.ci_rounds} rounds, needs you")
         if not cfg.dry_run:
-            ctx.capped.setdefault(profile, []).append((pr.url, [item.id for item in detail]))
+            ctx.needs.setdefault(profile, []).append((pr.url, [item.id for item in detail], line))
         return
     title = title_of(repo, pr)
     try:
@@ -342,6 +344,59 @@ def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
         unconfirmed(ctx, confirmed, title)
     except Failed as error:
         ctx.fail(f"{pr.url} {error}")
+
+
+def stalled_key(profile: str, session_id: str) -> str:
+    return f"stalled:{profile}:{session_id}"
+
+
+def stalled_owner(key: str) -> tuple[str, str] | None:
+    if not key.startswith("stalled:"):
+        return None
+    profile, _, session_id = key.removeprefix("stalled:").rpartition(":")
+    return profile, session_id
+
+
+def check_stalls(ctx: Context, profile: str) -> None:
+    ctx.checked.add(profile)
+    state = ctx.state
+    kept: set[str] = set()
+    try:
+        sessions = launcher.owned_sessions(profile, lambda title: owned_title(ctx.cfg, profile, title))
+        for session in sessions:
+            if ctx.stop():
+                return
+            found = launcher.stall_reason(profile, session.id)
+            if found is None:
+                continue
+            kept.add(session.id)
+            if found == launcher.UNREAD:
+                continue
+            ref = session_ref(session.title, session.id, profile)
+            ctx.say(f"stalled {ref}: {found}")
+            key = stalled_key(profile, session.id)
+            if not ctx.cfg.dry_run and found not in state.get(key, []):
+                tail = f"It still blocks new sessions in profile {profile}; archive it to free the profile."
+                line = f"{ref}: {found}. {tail}"
+                ctx.needs.setdefault(profile, []).append((key, [found], line))
+    except Failed as error:
+        ctx.fail(f"stalled check, profile {profile}: {error}")
+        return
+    gone = [key for key in state if (owner := stalled_owner(key)) and owner[0] == profile and owner[1] not in kept]
+    if gone and not ctx.cfg.dry_run:
+        for key in gone:
+            del state[key]
+        try:
+            save_state(ctx.state_dir, state)
+        except Failed as error:
+            ctx.fail(f"profile {profile}: {error}")
+
+
+def check_all_stalls(ctx: Context) -> None:
+    for profile in dict.fromkeys(repo.profile for repo in ctx.cfg.repos if repo.sweep):
+        if ctx.stop():
+            return
+        check_stalls(ctx, profile)
 
 
 def sweep_repo(ctx: Context, repo: Repo) -> None:
@@ -432,6 +487,8 @@ def review_repo(ctx: Context, repo: Repo) -> None:
     try:
         session = launcher.review_session(repo.profile, repo.path, review_title(repo))
         if session is not None:
+            if repo.profile not in ctx.checked:
+                check_stalls(ctx, repo.profile)
             for review in due:
                 review_hold(ctx, review, repo, session)
             return
@@ -478,8 +535,8 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
         if profile not in ctx.partial and ready_urls(ctx, profile) != sorted(state.get(ready_key(profile), []))
     ]
     lines = [line for profile in members for line in state.get(lines_key(profile), [])]
-    capped = [item for profile in members for item in ctx.capped.get(profile, [])]
-    if not (lines or changed or capped):
+    needs = [entry for profile in members for entry in ctx.needs.get(profile, [])]
+    if not (lines or changed or needs):
         return
     inbox = Ctx(state_dir=ctx.state_dir / "kickoffs")
     try:
@@ -490,7 +547,7 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
         text = message_text(
             ctx,
             lines,
-            [f"{url}: red CI after {ctx.cfg.ci_rounds} rounds, needs you" for url, _ in capped],
+            [line for _, _, line in needs],
             members,
             changed=bool(changed),
             scope=scope,
@@ -503,10 +560,10 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
                 state[ready_key(profile)] = urls
             else:
                 state.pop(ready_key(profile), None)
-        for url, ids in capped:
-            state[url] = [*state.get(url, []), *ids]
+        for key, ids, _ in needs:
+            state[key] = [*state.get(key, []), *ids]
         queued = [state.pop(lines_key(profile), None) is not None for profile in members]
-        if changed or capped or any(queued):
+        if changed or needs or any(queued):
             save_state(ctx.state_dir, state)
         unconfirmed(ctx, confirmed, title)
     except Failed as error:
@@ -515,7 +572,12 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
 
 def send_messages(ctx: Context) -> None:
     profiles = sorted({repo.profile for repo in ctx.cfg.repos} | ctx.cfg.partial_profiles)
-    stale = [key for key in ctx.state if key.startswith("lines:") and key.removeprefix("lines:") not in profiles]
+    stale = [
+        key
+        for key in ctx.state
+        if (key.startswith("lines:") and key.removeprefix("lines:") not in profiles)
+        or ((owner := stalled_owner(key)) is not None and owner[0] not in profiles)
+    ]
     if stale and not ctx.cfg.dry_run:
         for key in stale:
             del ctx.state[key]
@@ -558,6 +620,7 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
         return RunResult([*lines, str(error)], 1)
     launch = Ctx(state_dir=state_dir / "kickoffs")
     ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles))
+    check_all_stalls(ctx)
     passes = [(sweep_repo, repo) for repo in cfg.repos if repo.sweep]
     passes += [(review_repo, repo) for repo in cfg.repos if repo.review]
     for step, repo in passes:

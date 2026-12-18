@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 import subprocess
 import time
 from collections.abc import Callable
@@ -17,6 +18,23 @@ from pr_sweep.providers import reason, typed
 CONFIRM_SECONDS = 70
 SLOW_SECONDS = 180
 EXECUTE_PROMPT = "Read {kickoff} and execute it. Follow its instructions exactly. Start now."
+PANE_TAIL_LINES = 15
+PANE_ERRORS = (
+    (
+        "signed out",
+        re.compile(
+            r"^\W*(API Error: 401\b|Invalid API key|OAuth (access )?token (has expired|is invalid)|Please run /login)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "hit a usage limit",
+        re.compile(r"^\W*(You've hit your (usage )?limit|Claude AI usage limit reached)", re.IGNORECASE),
+    ),
+    ("billing: credit balance too low", re.compile(r"^\W*Credit balance is too low", re.IGNORECASE)),
+)
+API_ERROR = re.compile(r"^\W*API Error: (\d{3})\b")
+UNREAD = "pane unread"
 
 
 @dataclass(kw_only=True)
@@ -60,7 +78,7 @@ def _live_sessions(profile: str) -> list[Live]:
         return [
             _live(item) for item in json.loads(result.stdout) if item["state"] == "live" and item["profile"] == profile
         ]
-    except (ValueError, LookupError, TypeError, AttributeError, Failed):
+    except (ValueError, LookupError, TypeError, Failed):
         raise Failed("aoe list gave an unexpected answer") from None
 
 
@@ -82,8 +100,12 @@ def find_inbox(profile: str, title: str) -> str | None:
     return _titled(_live_sessions(profile), title)
 
 
+def owned_sessions(profile: str, owned: Callable[[str], bool]) -> list[Live]:
+    return [session for session in _live_sessions(profile) if owned(session.title)]
+
+
 def busy_title(profile: str, owned: Callable[[str], bool]) -> str | None:
-    mine = [session for session in _live_sessions(profile) if owned(session.title)]
+    mine = owned_sessions(profile, owned)
     return max(mine, key=lambda session: session.created_at).title if mine else None
 
 
@@ -200,8 +222,41 @@ def ensure_worktree(repo: Repo, pr: Pr) -> Path:
     return target
 
 
+def _capture_command(profile: str, session_id: str) -> list[str]:
+    return ["aoe", "session", "capture", "-p", profile, session_id, "--strip-ansi", "-n", "200"]
+
+
+def _pane_error(pane: str) -> str | None:
+    lines = [line.strip() for line in pane.splitlines() if line.strip()]
+    for line in reversed(lines[-PANE_TAIL_LINES:]):
+        for text, pattern in PANE_ERRORS:
+            if pattern.match(line):
+                return text
+        if code := API_ERROR.match(line):
+            return f"API error {code[1]}"
+    return None
+
+
+def stall_reason(profile: str, session_id: str) -> str | None:
+    shown = run(["aoe", "session", "show", "--json", "-p", profile, session_id])
+    if shown.returncode:
+        raise Failed(reason(shown))
+    try:
+        status = typed(json.loads(shown.stdout), str, "status").lower()
+    except (ValueError, LookupError, TypeError, Failed):
+        raise Failed("aoe session show gave an unexpected answer") from None
+    if status == "error":
+        return "the agent exited"
+    if status == "stopped":
+        return "stopped"
+    if status != "idle":
+        return None
+    captured = run(_capture_command(profile, session_id))
+    return UNREAD if captured.returncode else _pane_error(captured.stdout)
+
+
 def _kickoff_landed(profile: str, session_id: str, kickoff: Path) -> bool:
-    command = ["aoe", "session", "capture", "-p", profile, session_id, "--strip-ansi", "-n", "200"]
+    command = _capture_command(profile, session_id)
     needle = "".join(kickoff.name.split())
     deadline = time.monotonic() + CONFIRM_SECONDS
     while (remaining := deadline - time.monotonic()) > 0:
