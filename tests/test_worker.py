@@ -270,17 +270,16 @@ def test_each_run_now_method_starts_only_its_own_job(tmp_path, message, job):
 @pytest.mark.parametrize("blocked", ["sweep", "followups"])
 def test_a_run_in_progress_does_not_delay_the_other_job(tmp_path, blocked):
     release = threading.Event()
-    started = {"sweep": threading.Event(), "followups": threading.Event()}
-
+    blocked_started = threading.Event()
     other = "followups" if blocked == "sweep" else "sweep"
 
     def run_for_job(job):
         def run(_cfg, _state_dir, _stop):
-            started[job].set()
             if job == blocked:
+                blocked_started.set()
                 release.wait(WAIT)
                 return RunResult(["done"])
-            return RunResult([f"ran while {blocked} was running: {started[blocked].wait(WAIT)}"])
+            return RunResult([f"ran while {blocked} was running: {blocked_started.wait(WAIT)}"])
 
         return run
 
@@ -289,7 +288,6 @@ def test_a_run_in_progress_does_not_delay_the_other_job(tmp_path, blocked):
     try:
         expected = [f"ran while {blocked} was running: True"]
         until(lambda: (tmp_path / STATUS_FILES[other]).exists() and saved(tmp_path, other)["lines"] == expected)
-        assert not release.is_set()
     finally:
         release.set()
         host.close()
