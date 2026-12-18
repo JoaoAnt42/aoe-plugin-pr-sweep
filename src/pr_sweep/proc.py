@@ -1,7 +1,10 @@
 import subprocess
+from pathlib import Path
 
 
-def run(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+def run(
+    cmd: list[str], env: dict[str, str] | None = None, timeout: int = 60, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(  # noqa: S603
             cmd,
@@ -10,6 +13,7 @@ def run(cmd: list[str], env: dict[str, str] | None = None, timeout: int = 60) ->
             text=True,
             errors="replace",
             env=env,
+            cwd=cwd,
             timeout=timeout,
             check=False,
         )

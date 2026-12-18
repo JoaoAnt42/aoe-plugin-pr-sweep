@@ -33,3 +33,8 @@ def test_output_that_is_not_utf8_is_replaced_and_never_raises():
     assert result.returncode == 0
     assert result.stdout == "\ufffd"
     assert result.stderr == "\ufffd"
+
+
+def test_a_command_runs_in_the_working_directory_it_is_given(tmp_path):
+    result = proc.run([sys.executable, "-c", "import os; print(os.getcwd())"], cwd=tmp_path)
+    assert result.stdout.strip() == str(tmp_path.resolve())

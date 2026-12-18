@@ -225,8 +225,12 @@ def unconfirmed(ctx: Context, confirmed: bool, title: str) -> None:  # noqa: FBT
         ctx.say(f"kickoff not confirmed in {title}")
 
 
+def would_line(profile: str, title: str, session: str | None) -> str:
+    return f"would send to {session} ({title})" if session else f"would open session {title} in profile {profile}"
+
+
 def would(ctx: Context, profile: str, title: str, session: str | None) -> None:
-    ctx.say(f"would send to {session} ({title})" if session else f"would open session {title} in profile {profile}")
+    ctx.say(would_line(profile, title, session))
 
 
 def owned_title(cfg: Config, profile: str, title: str) -> bool:

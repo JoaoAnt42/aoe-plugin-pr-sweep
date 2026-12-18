@@ -13,7 +13,7 @@ def test_the_worker_reads_every_setting_the_manifest_declares():
     assert sorted(worker.SETTING_KEYS) == sorted(SETTINGS)
 
 
-@pytest.mark.parametrize("key", [key for key in SETTINGS if key != "repos"])
+@pytest.mark.parametrize("key", [key for key in SETTINGS if key not in ("repos", "followups")])
 def test_each_manifest_default_matches_the_config_default(key):
     assert SETTINGS[key]["default"] == getattr(config.Config(), key)
 
@@ -29,3 +29,43 @@ def test_the_frequency_bounds_match_the_manifest():
 def test_the_merge_command_setting_says_url_is_replaced():
     merge = next(field for field in SETTINGS["repos"]["fields"] if field["key"] == "merge_command")
     assert "{url}" in merge["description"]
+
+
+FOLLOWUP_KEYS = ("followups", "followup_frequency_minutes", "followup_prompt", "followup_dry_run")
+
+
+def test_the_worker_reads_the_four_follow_up_settings():
+    assert set(FOLLOWUP_KEYS) <= set(worker.SETTING_KEYS)
+
+
+def test_the_manifest_declares_the_follow_up_sources_as_an_object_list():
+    assert SETTINGS["followups"]["type"] == "object_list"
+    fields = {field["key"]: field for field in SETTINGS["followups"]["fields"]}
+    assert {key for key, field in fields.items() if field.get("required")} == {"name", "profile", "path", "source"}
+    assert fields["gate"]["default"] == ""
+    assert not fields["gate"].get("required")
+
+
+def test_the_follow_up_frequency_is_an_integer_defaulting_to_60_within_the_same_bounds():
+    setting = SETTINGS["followup_frequency_minutes"]
+    assert setting["type"] == "integer"
+    assert setting["default"] == 60
+    assert (setting["min"], setting["max"]) == config.FREQUENCY_BOUNDS
+
+
+def test_follow_up_dry_run_is_on_by_default_in_the_manifest():
+    assert SETTINGS["followup_dry_run"]["default"] is True
+
+
+def test_the_manifest_declares_the_follow_up_prompt_with_its_placeholders():
+    setting = SETTINGS["followup_prompt"]
+    assert setting["type"] == "string"
+    assert "{profile}" in setting["description"]
+    assert "{items}" in setting["description"]
+
+
+def test_the_manifest_declares_the_followups_run_now_call_and_the_second_home_pane():
+    calls = [call["name"] for call in MANIFEST["provider_calls"]]
+    assert sorted(calls) == ["followups_run_now", "run_now"]
+    home_panes = [entry["id"] for entry in MANIFEST["ui"] if entry["slot"] == "home-pane"]
+    assert sorted(home_panes) == ["pr_sweep_followups_pane", "pr_sweep_pane"]

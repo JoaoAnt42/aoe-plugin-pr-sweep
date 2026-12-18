@@ -3,7 +3,7 @@ import os
 import queue
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -15,22 +15,25 @@ WAIT = 5
 
 
 class Host:
-    def __init__(self, tmp_path, run_once=None):
+    def __init__(self, tmp_path, run_once=None, followup_run_once=None):
         worker_in, self._to_worker = os.pipe()
         self._from_worker, worker_out = os.pipe()
         self.to_worker = os.fdopen(self._to_worker, "w", buffering=1)
         self.from_worker = os.fdopen(self._from_worker)
+        extra = {"followup_run_once": followup_run_once} if followup_run_once else {}
         self.runtime = worker.Runtime(
             stdin=os.fdopen(worker_in),
             stdout=os.fdopen(worker_out, "w"),
             run_once=run_once or self.quick_run,
             state=tmp_path,
             clock=lambda: T0,
+            **extra,
         )
         self.requests = queue.Queue()
         self.replies = queue.Queue()
         self.answer = self.default_answer
         self.runs = 0
+        self.closed = False
         threading.Thread(target=self.serve, daemon=True).start()
 
     def quick_run(self, _cfg, _state_dir, _stop):
@@ -56,7 +59,11 @@ class Host:
                 self.reply(message["id"], answer)
 
     def write(self, message):
-        self.to_worker.write(json.dumps(message) + "\n")
+        try:
+            self.to_worker.write(json.dumps(message) + "\n")
+        except ValueError:
+            if not self.closed:
+                raise
 
     def reply(self, msg_id, result):
         self.write({"jsonrpc": "2.0", "id": msg_id, "result": result})
@@ -70,6 +77,7 @@ class Host:
         return thread
 
     def close(self):
+        self.closed = True
         self.to_worker.close()
 
     def reply_to(self, msg_id):
@@ -152,7 +160,8 @@ def test_run_now_gets_its_reply_while_a_sweep_is_running(tmp_path):
     assert not thread.is_alive()
 
 
-def test_end_of_input_mid_run_stops_the_sweep_and_records_nothing(tmp_path):
+@pytest.mark.parametrize("job", ["sweep", "followups"])
+def test_end_of_input_mid_run_stops_the_job_and_records_nothing(tmp_path, job):
     seen = {}
 
     def stoppable_run(_cfg, _state_dir, stop):
@@ -163,16 +172,15 @@ def test_end_of_input_mid_run_stops_the_sweep_and_records_nothing(tmp_path):
         seen["stopped"] = stop()
         return RunResult(["partial"])
 
-    host = Host(tmp_path, stoppable_run)
+    host = Host(tmp_path, **{"run_once" if job == "sweep" else "followup_run_once": stoppable_run})
     thread = host.start()
-    host.write({"jsonrpc": "2.0", "method": "pr_sweep.run_now", "params": {}})
     until(lambda: seen.get("started"))
     host.close()
     thread.join(WAIT)
 
     assert not thread.is_alive()
     assert seen["stopped"] is True
-    assert not (tmp_path / "status.json").exists()
+    assert not (tmp_path / STATUS_FILES[job]).exists()
 
 
 def test_a_run_whose_settings_get_no_reply_runs_nothing_and_records_nothing(tmp_path):
@@ -205,3 +213,158 @@ def test_an_error_reply_to_config_get_counts_as_unset(tmp_path):
     host.close()
 
     assert results["cfg"].frequency_minutes == 20
+
+
+STATUS_FILES = {"sweep": "status.json", "followups": "followups-status.json"}
+RUN_NOW = {"jsonrpc": "2.0", "params": {}}
+
+
+def save_status(tmp_path, name, next_run_at, lines=()):
+    body = {"last_run_at": None, "next_run_at": next_run_at.isoformat(), "lines": list(lines), "error": None}
+    (tmp_path / name).write_text(json.dumps(body))
+
+
+def saved(tmp_path, job):
+    return json.loads((tmp_path / STATUS_FILES[job]).read_text())
+
+
+def run_for(job, ran):
+    def run(_cfg, _state_dir, _stop):
+        ran[job].append(True)
+        return RunResult([f"{job} ran"])
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("message", "job"),
+    [
+        ({"id": "h-1", "method": "provider.run_now"}, "sweep"),
+        ({"method": "pr_sweep.run_now"}, "sweep"),
+        ({"id": "h-1", "method": "provider.followups_run_now"}, "followups"),
+        ({"method": "pr_sweep.followups_run_now"}, "followups"),
+    ],
+)
+def test_each_run_now_method_starts_only_its_own_job(tmp_path, message, job):
+    other = "sweep" if job == "followups" else "followups"
+    for name in STATUS_FILES.values():
+        save_status(tmp_path, name, T0 + timedelta(hours=1))
+    ran = {"sweep": [], "followups": []}
+    host = Host(tmp_path, run_for("sweep", ran), followup_run_once=run_for("followups", ran))
+    thread = host.start()
+    try:
+        host.write(RUN_NOW | message)
+        until(lambda: saved(tmp_path, job)["lines"] == [f"{job} ran"])
+        time.sleep(0.2)
+
+        assert len(ran[job]) == 1
+        assert ran[other] == []
+        assert saved(tmp_path, other)["lines"] == []
+        if "id" in message:
+            assert host.reply_to("h-1")["result"] == {"accepted": True}
+    finally:
+        host.close()
+    thread.join(WAIT)
+
+
+@pytest.mark.parametrize("blocked", ["sweep", "followups"])
+def test_a_run_in_progress_does_not_delay_the_other_job(tmp_path, blocked):
+    release = threading.Event()
+    blocked_started = threading.Event()
+    other = "followups" if blocked == "sweep" else "sweep"
+
+    def run_for_job(job):
+        def run(_cfg, _state_dir, _stop):
+            if job == blocked:
+                blocked_started.set()
+                release.wait(WAIT)
+                return RunResult(["done"])
+            return RunResult([f"ran while {blocked} was running: {blocked_started.wait(WAIT)}"])
+
+        return run
+
+    host = Host(tmp_path, run_for_job("sweep"), followup_run_once=run_for_job("followups"))
+    thread = host.start()
+    try:
+        expected = [f"ran while {blocked} was running: True"]
+        until(lambda: (tmp_path / STATUS_FILES[other]).exists() and saved(tmp_path, other)["lines"] == expected)
+    finally:
+        release.set()
+        host.close()
+    thread.join(WAIT)
+    assert not thread.is_alive()
+
+
+def test_shutdown_waits_for_the_sweep_thread_and_the_follow_up_thread(tmp_path):
+    started = {"sweep": threading.Event(), "followups": threading.Event()}
+    finished = {"sweep": False, "followups": False}
+
+    def run_for_job(job):
+        def run(_cfg, _state_dir, stop):
+            started[job].set()
+            while not stop():
+                time.sleep(0.01)
+            time.sleep(0.3)
+            finished[job] = True
+            return RunResult(["partial"])
+
+        return run
+
+    host = Host(tmp_path, run_for_job("sweep"), followup_run_once=run_for_job("followups"))
+    thread = host.start()
+    host.write(RUN_NOW | {"method": "pr_sweep.run_now"})
+    assert started["sweep"].wait(WAIT)
+    assert started["followups"].wait(WAIT)
+    host.close()
+    thread.join(WAIT)
+
+    assert not thread.is_alive()
+    assert finished == {"sweep": True, "followups": True}
+
+
+def test_a_settings_change_restarts_both_countdowns_each_at_its_own_frequency(tmp_path):
+    for name in STATUS_FILES.values():
+        save_status(tmp_path, name, T0 + timedelta(minutes=5))
+    host = Host(tmp_path, followup_run_once=run_for("followups", {"followups": []}))
+    thread = host.start()
+    try:
+        host.write(RUN_NOW | {"method": "plugin.settings.changed", "params": {"revision": 2}})
+
+        until(
+            lambda: (
+                (saved(tmp_path, "sweep")["next_run_at"], saved(tmp_path, "followups")["next_run_at"])
+                == ((T0 + timedelta(minutes=20)).isoformat(), (T0 + timedelta(minutes=60)).isoformat())
+            )
+        )
+    finally:
+        host.close()
+    thread.join(WAIT)
+
+
+def test_the_worker_pushes_the_pr_sweep_pane_and_the_follow_ups_pane_with_their_own_run_now(tmp_path):
+    host = Host(tmp_path, followup_run_once=run_for("followups", {"followups": []}))
+    panes = {}
+
+    def methods_of(payload):
+        return {block.get("method") for block in payload["blocks"] if block["kind"] == "action"}
+
+    def both_idle():
+        while not host.requests.empty():
+            request = host.requests.get_nowait()
+            params = request["params"]
+            if request["method"] == "ui.state.set" and params["slot"] == "home-pane":
+                panes[params["id"]] = params["payload"]
+        ids = {"pr_sweep_pane", "pr_sweep_followups_pane"}
+        return ids <= set(panes) and all(None not in methods_of(panes[pane_id]) for pane_id in ids)
+
+    thread = host.start()
+    try:
+        until(both_idle)
+    finally:
+        host.close()
+    thread.join(WAIT)
+
+    methods = {pane_id: methods_of(payload) for pane_id, payload in panes.items()}
+    assert panes["pr_sweep_followups_pane"]["title"] == "Follow-ups"
+    assert methods["pr_sweep_followups_pane"] == {"pr_sweep.followups_run_now"}
+    assert methods["pr_sweep_pane"] == {"pr_sweep.run_now"}

@@ -38,3 +38,9 @@ def test_unknown_method_errors():
 def test_notification_has_no_response():
     responses = run_worker([{"jsonrpc": "2.0", "method": "pr-sweep.status"}])
     assert responses == []
+
+
+def test_followups_run_now_is_accepted():
+    responses = run_worker([{"jsonrpc": "2.0", "id": 3, "method": "provider.followups_run_now", "params": {}}])
+    replies = [response for response in responses if response.get("id") == 3]
+    assert [reply["result"] for reply in replies] == [{"accepted": True}]

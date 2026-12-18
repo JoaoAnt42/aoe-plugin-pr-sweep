@@ -180,3 +180,91 @@ def test_gate_is_a_stripped_string_or_empty(value, expected):
 
 def test_gate_is_empty_by_default():
     assert config.load({}).gate == ""
+
+
+def source_item(path: str, name: str = "aws", profile: str = "default") -> dict:
+    return {"name": name, "profile": profile, "path": path, "source": "follow-sweep --json"}
+
+
+def test_follow_up_settings_default_to_hourly_dry_run_with_no_sources():
+    cfg = config.load({})
+
+    assert cfg.followups == []
+    assert cfg.followup_lines == []
+    assert cfg.followup_frequency_minutes == 60
+    assert cfg.followup_dry_run is True
+    assert cfg.followup_prompt
+
+
+def test_valid_follow_up_sources_become_sources_with_the_path_expanded_and_an_empty_gate_by_default(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "work").mkdir()
+    (tmp_path / "home").mkdir()
+    gated = source_item("~/home", "personal", "home") | {"gate": "aws sts get-caller-identity"}
+
+    cfg = config.load({"followups": [source_item("~/work"), gated]})
+
+    assert cfg.followup_lines == []
+    assert cfg.lines == ["no repos configured"]
+    assert cfg.followups == [
+        config.Source("aws", "default", tmp_path / "work", "follow-sweep --json", ""),
+        config.Source("personal", "home", tmp_path / "home", "follow-sweep --json", "aws sts get-caller-identity"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("break_item", "reason"),
+    [
+        (lambda bad, _root: bad.pop("name"), "name"),
+        (lambda bad, _root: bad.pop("profile"), "profile"),
+        (lambda bad, _root: bad.pop("path"), "path"),
+        (lambda bad, _root: bad.pop("source"), "source"),
+        (lambda bad, _root: bad.update(name="cih:prod"), "cih:prod"),
+        (lambda bad, _root: bad.update(name="good"), "good"),
+        (lambda bad, root: bad.update(path=str(root / "absent")), "absent"),
+        (lambda bad, root: bad.update(path=str(root / "a-file")), "a-file"),
+        (lambda bad, _root: bad.update(path="~no-such-user-pr-sweep/work"), "~no-such-user-pr-sweep/work"),
+    ],
+)
+def test_bad_follow_up_item_fails_alone_with_a_line_on_the_follow_ups_pane_only(tmp_path, break_item, reason):
+    (tmp_path / "good").mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "a-file").write_text("not a directory")
+    good = source_item(str(tmp_path / "good"), "good")
+    bad = source_item(str(tmp_path / "other"), "bad")
+    break_item(bad, tmp_path)
+
+    cfg = config.load({"followups": [good, bad]})
+
+    assert [source.name for source in cfg.followups] == ["good"]
+    assert len(cfg.followup_lines) == 1
+    assert "followups[1]" in cfg.followup_lines[0]
+    assert reason in cfg.followup_lines[0]
+    assert not any("followups" in line for line in cfg.lines)
+
+
+def test_repos_errors_stay_in_lines_and_follow_up_errors_stay_in_follow_up_lines(tmp_path):
+    bad_repo = item("", "acme/other")
+    bad_repo.pop("repo")
+    bad_source = source_item(str(tmp_path / "absent"))
+
+    cfg = config.load({"repos": [bad_repo], "followups": [bad_source]})
+
+    assert len(cfg.lines) == 1
+    assert cfg.lines[0].startswith("repos[0]")
+    assert len(cfg.followup_lines) == 1
+    assert cfg.followup_lines[0].startswith("followups[0]")
+
+
+@pytest.mark.parametrize(("value", "expected"), [(0, 1), (-5, 1), (1440, 1440), (10**12, 1440), (7, 7)])
+def test_follow_up_frequency_is_held_to_the_manifest_bounds(value, expected):
+    assert config.load({"followup_frequency_minutes": value}).followup_frequency_minutes == expected
+
+
+def test_follow_up_prompt_and_dry_run_come_from_the_settings():
+    cfg = config.load({"followup_prompt": "  Check {items} for {profile}  ", "followup_dry_run": False})
+
+    assert cfg.followup_prompt == "Check {items} for {profile}"
+    assert cfg.followup_dry_run is False

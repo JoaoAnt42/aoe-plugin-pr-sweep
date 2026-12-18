@@ -17,10 +17,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 
-from pr_sweep import config, sweep
+from pr_sweep import config, followups, sweep
 from pr_sweep.errors import NoHostReply
 from pr_sweep.rpc import MethodNotFoundError, error_response, result_response
-from pr_sweep.scheduler import SCHEDULER_METHODS, Scheduler
+from pr_sweep.scheduler import (
+    ACTION_FOLLOWUPS_RUN_NOW,
+    ACTION_RUN_NOW,
+    PROVIDER_FOLLOWUPS_RUN_NOW,
+    PROVIDER_RUN_NOW,
+    SETTINGS_CHANGED,
+    Scheduler,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -41,6 +48,10 @@ SETTING_KEYS = (
     "ci_rounds",
     "gh_path",
     "gate",
+    "followups",
+    "followup_frequency_minutes",
+    "followup_prompt",
+    "followup_dry_run",
 )
 
 _EOF = object()
@@ -75,13 +86,15 @@ def state_dir() -> Path:
 
 
 class Runtime:
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         stdin: TextIO | None = None,
         stdout: TextIO | None = None,
         run_once: Callable[[config.Config, Path, Callable[[], bool]], sweep.RunResult] = sweep.run_once,
         state: Path | None = None,
         clock: Callable[[], datetime] = datetime.now,
+        *,
+        followup_run_once: Callable[[config.Config, Path, Callable[[], bool]], sweep.RunResult] = followups.run_once,
     ) -> None:
         self.stdin = stdin or sys.stdin
         self.stdout = stdout or sys.stdout
@@ -91,16 +104,41 @@ class Runtime:
         self._waiting: dict[int, queue.Queue[dict[str, Any] | None]] = {}
         self._waiting_lock = threading.Lock()
         self._stdout_lock = threading.Lock()
-        self._run_thread: threading.Thread | None = None
+        self._run_threads: list[threading.Thread] = []
+        directory = state or state_dir()
         self.scheduler = Scheduler(
             self.call_host,
             run_once,
             self.load_config,
             clock,
-            state or state_dir(),
+            directory,
             stop=self.stopped.is_set,
-            spawn=self._spawn,
+            spawn=lambda job: self._spawn("pr-sweep-run", job),
         )
+        self.followups = Scheduler(
+            self.call_host,
+            followup_run_once,
+            self.load_config,
+            clock,
+            directory,
+            stop=self.stopped.is_set,
+            spawn=lambda job: self._spawn("pr-sweep-followups-run", job),
+            title="Follow-ups",
+            pane_id="pr_sweep_followups_pane",
+            status_file="followups-status.json",
+            frequency_of=lambda cfg: cfg.followup_frequency_minutes,
+            provider_call=PROVIDER_FOLLOWUPS_RUN_NOW,
+            run_action=ACTION_FOLLOWUPS_RUN_NOW,
+            row_title=None,
+        )
+        self.schedulers = [self.scheduler, self.followups]
+        self.routes: dict[str, list[Scheduler]] = {
+            PROVIDER_RUN_NOW: [self.scheduler],
+            ACTION_RUN_NOW: [self.scheduler],
+            PROVIDER_FOLLOWUPS_RUN_NOW: [self.followups],
+            ACTION_FOLLOWUPS_RUN_NOW: [self.followups],
+            SETTINGS_CHANGED: self.schedulers,
+        }
 
     def send(self, message: dict[str, Any]) -> None:
         with self._stdout_lock:
@@ -159,8 +197,12 @@ class Runtime:
         return reply.get("result") if reply else None
 
     def handle_inbound(self, message: dict[str, Any]) -> None:
-        handler = self.scheduler.handle if message["method"] in SCHEDULER_METHODS else process_request
-        reply = handler(message)
+        targets = self.routes.get(message["method"])
+        if targets is None:
+            reply = process_request(message)
+        else:
+            replies = [target.handle(message) for target in targets]
+            reply = next((found for found in replies if found is not None), None)
         if reply is not None:
             self.send(reply)
 
@@ -175,22 +217,24 @@ class Runtime:
                 settings[key] = result["value"]
         return config.load(settings)
 
-    def _spawn(self, job: Callable[[], None]) -> None:
+    def _spawn(self, name: str, job: Callable[[], None]) -> None:
         def body() -> None:
             try:
                 job()
             finally:
                 self.inbox.put(_WAKE)
 
-        self._run_thread = threading.Thread(target=body, name="pr-sweep-run")
-        self._run_thread.start()
+        thread = threading.Thread(target=body, name=name)
+        self._run_threads = [alive for alive in self._run_threads if alive.is_alive()]
+        self._run_threads.append(thread)
+        thread.start()
 
     def run(self) -> None:
         threading.Thread(target=self.read_stdin, daemon=True).start()
         started = False
         grace_ends = time.monotonic() + STARTUP_GRACE
         while True:
-            wait = self.scheduler.seconds_until_next() if started else max(0.0, grace_ends - time.monotonic())
+            wait = self._wait() if started else max(0.0, grace_ends - time.monotonic())
             try:
                 item = self.inbox.get(timeout=wait)
             except queue.Empty:
@@ -199,15 +243,23 @@ class Runtime:
                 break
             if item is _WAKE:
                 item = None
-            if not started and (item is None or item.get("method") in SCHEDULER_METHODS):
-                self.scheduler.start()
+            if not started and (item is None or item.get("method") in self.routes):
+                self._each(Scheduler.start)
                 started = True
             if item is not None:
                 self.handle_inbound(item)
             if started:
-                self.scheduler.tick()
-        if self._run_thread is not None:
-            self._run_thread.join()
+                self._each(Scheduler.tick)
+        for thread in self._run_threads:
+            thread.join()
+
+    def _each(self, action: Callable[[Scheduler], None]) -> None:
+        for scheduler in self.schedulers:
+            action(scheduler)
+
+    def _wait(self) -> float | None:
+        waits = [wait for wait in (s.seconds_until_next() for s in self.schedulers) if wait is not None]
+        return min(waits, default=None)
 
 
 def main() -> None:

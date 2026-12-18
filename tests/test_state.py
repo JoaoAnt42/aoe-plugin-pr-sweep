@@ -59,6 +59,12 @@ def test_a_state_file_that_is_not_a_map_of_string_lists_fails_and_is_left_alone(
     assert path.read_text() == text
 
 
+def test_a_state_file_of_the_wrong_shape_says_it_must_map_keys_to_lists_of_ids(tmp_path):
+    (tmp_path / "state.json").write_text('{"u": "x"}')
+    with pytest.raises(Failed, match=r"state\.json must map keys to lists of ids"):
+        load_state(tmp_path)
+
+
 def test_save_writes_a_temp_file_and_replaces_the_state_file_in_one_step(tmp_path):
     path = tmp_path / "state.json"
     path.write_text('{"old": ["x"]}')
@@ -98,3 +104,22 @@ def test_prune_drops_closed_pr_keys_and_unknown_profile_keys():
         "review:" + URL: ["rv-1"],
         "review-wait:" + URL: ["w-1"],
     }
+
+
+def test_a_named_state_file_loads_and_saves_apart_from_the_pr_sweep_state(tmp_path):
+    followups = {"aws:1": ["Now\u0000check the error rate"]}
+    save_state(tmp_path, PR_SWEEP_STATE)
+    assert load_state(tmp_path, "followups.json") == {}
+    save_state(tmp_path, followups, "followups.json")
+    assert load_state(tmp_path, "followups.json") == followups
+    assert load_state(tmp_path) == PR_SWEEP_STATE
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["followups.json", "state.json"]
+
+
+@pytest.mark.parametrize("text", ["{not json", "[]", '{"aws:1": [1]}'])
+def test_a_named_state_file_that_is_not_a_map_of_string_lists_fails_naming_that_file(tmp_path, text):
+    path = tmp_path / "followups.json"
+    path.write_text(text)
+    with pytest.raises(Failed, match=r"followups\.json"):
+        load_state(tmp_path, "followups.json")
+    assert path.read_text() == text
