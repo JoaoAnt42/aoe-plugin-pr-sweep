@@ -1,3 +1,4 @@
+import os
 from typing import Any
 from urllib.parse import quote
 
@@ -18,6 +19,8 @@ from pr_sweep.providers import (
 )
 
 LIST_LIMIT = 100
+DISCUSSION_PAGES = 10
+GLAB_TOKEN_VARS = ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN")
 ROLLUPS = {"success": "SUCCESS", "skipped": "SUCCESS", "failed": "FAILURE", "canceled": "ERROR"}
 CONFLICT_STATES = ("conflict", "broken_status")
 UNKNOWN_STATES = ("checking", "unchecked", "preparing", "approvals_syncing")
@@ -35,8 +38,12 @@ def url_prefix(repo: Repo) -> str:
     return f"https://{repo.gitlab_host}/{repo.name}/-/merge_requests/"
 
 
+def glab_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key not in GLAB_TOKEN_VARS}
+
+
 def glab_json(repo: Repo, endpoint: str) -> Any:
-    result = run(["glab", "api", "--hostname", repo.gitlab_host, endpoint])
+    result = run(["glab", "api", "--hostname", repo.gitlab_host, endpoint], env=glab_env())
     if result.returncode:
         raise Failed(reason(result))
     return parse_json(result.stdout)
@@ -102,12 +109,15 @@ def open_notes(discussion: Any) -> list[Any] | None:
 
 
 def read_discussions(repo: Repo, number: int) -> list[Any]:
-    discussions = glab_json(repo, mr_endpoint(repo, number, f"/discussions?per_page={LIST_LIMIT}"))
-    if type(discussions) is not list:
-        raise Failed("the answer is not a list of discussions")
-    if len(discussions) >= LIST_LIMIT:
-        raise Failed(f"{LIST_LIMIT} or more discussions")
-    return discussions
+    discussions: list[Any] = []
+    for page in range(1, DISCUSSION_PAGES + 1):
+        batch = glab_json(repo, mr_endpoint(repo, number, f"/discussions?per_page={LIST_LIMIT}&page={page}"))
+        if type(batch) is not list:
+            raise Failed("the answer is not a list of discussions")
+        discussions += batch
+        if len(batch) < LIST_LIMIT:
+            return discussions
+    raise Failed(f"more than {LIST_LIMIT * DISCUSSION_PAGES} discussions")
 
 
 def note_is_bot(note: Any, cfg: Config) -> bool:
@@ -147,10 +157,17 @@ def read_notes(discussions: list[Any], cfg: Config, user: str) -> list[Note]:
     return found
 
 
-def read_rollup(single: Any, sha: str) -> str | None:
+def read_rollup(repo: Repo, single: Any, sha: str, number: int) -> str | None:
     pipeline = single["head_pipeline"]
-    if pipeline is None or typed(pipeline, str, "sha") != sha:
+    if pipeline is None:
         return None
+    if typed(pipeline, str, "sha") != sha:
+        # A merged-results or merge-train pipeline runs on a merge commit whose parent is the MR head
+        if typed(pipeline, str, "ref") not in (f"refs/merge-requests/{number}/{kind}" for kind in ("merge", "train")):
+            return None
+        commit = glab_json(repo, project_endpoint(repo, f"repository/commits/{typed(pipeline, str, 'sha')}"))
+        if sha not in typed(commit, list, "parent_ids"):
+            return None
     return ROLLUPS.get(typed(pipeline, str, "status"), "PENDING")
 
 
@@ -191,7 +208,7 @@ def read_gitlab_pr(repo: Repo, cfg: Config, user: str, node: Any) -> Pr | None:
         moment(commit, "committed_date"),
         threads,
         notes,
-        read_rollup(single, sha),
+        read_rollup(repo, single, sha, number),
         title,
         read_mergeable(single, status),
         head_repo=head_repo,
@@ -222,11 +239,10 @@ def waits_on_author(repo: Repo, user: str, number: int) -> bool:
 def read_gitlab_review(repo: Repo, cfg: Config, user: str, node: Any) -> Review:
     url, number = typed(node, str, "web_url"), typed(node, int, "iid")
     sha, draft = typed(node, str, "sha"), typed(node, bool, "draft")
-    author = typed(node, str, "author", "username")
     forked = source_of(node) != typed(node, int, "target_project_id")
     if draft:
         why = "draft"
-    elif node["author"].get("bot") is True or is_bot(author, cfg.ignore_logins):
+    elif note_is_bot(node, cfg):
         why = "bot"
     elif approved_by_me(repo, user, number):
         why = "approved by me"

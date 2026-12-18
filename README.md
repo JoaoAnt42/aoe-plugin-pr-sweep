@@ -100,6 +100,9 @@ GitLab support is experimental. The sweep of your own merge requests was checked
 - A repository whose `origin` is on a host in `gitlab_hosts` is a GitLab repository. Put a self-managed host in `gitlab_hosts` too.
 - The plugin calls `glab api --hostname <host>`, so run `glab auth login --hostname <host>` for each host first. It uses one `glab` login per host.
 - The URL of a merge request must start with `https://<host>/<repo path>/-/merge_requests/`. A host on plain http, or under a relative URL root, fails the repository with a line saying so.
+- Plain http remotes and https remotes on a non-standard port aren't supported.
+- GitLab 15.6 or newer is needed, because the plugin reads `detailed_merge_status`.
+- A pipeline counts when it ran on the head of the merge request. A merged-results or merge-train pipeline counts too, when its merge commit has that head as a parent.
 - The ready list names `glab mr merge <iid> -R https://<host>/<path>`. A `merge_command` still wins.
 - A merge request from a fork gets the usual lines. If it needs a session, that fails alone with `no remote of the checkout names <fork>`.
 
