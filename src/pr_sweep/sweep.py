@@ -10,7 +10,7 @@ from pr_sweep.errors import Failed
 from pr_sweep.launcher import Ctx, Target
 from pr_sweep.models import Item, Pr, Review
 from pr_sweep.proc import run
-from pr_sweep.providers import ado, github, one_line, reason, summary
+from pr_sweep.providers import ado, github, gitlab, one_line, reason, summary
 from pr_sweep.routing import feedback, load_state, prune_state, review_due, route, save_state
 
 INBOX = (
@@ -163,6 +163,15 @@ def ado_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[
     return reviews, failures, []
 
 
+def gitlab_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str], list[str]] | None:
+    key = ("gitlab", repo.gitlab_host, "")
+    user = cached_user(ctx, key, lambda: gitlab.glab_user(repo))
+    if mine:
+        return gitlab.list_mine(repo, ctx.cfg, user)
+    reviews, failures = gitlab.list_others(repo, ctx.cfg, user)
+    return reviews, failures, []
+
+
 def github_merge_step(pr: Pr, _repo: Repo) -> str:
     return f"run `gh pr merge {pr.url}` with the merge method the repo allows"
 
@@ -175,6 +184,10 @@ def ado_merge_step(pr: Pr, repo: Repo) -> str:
     )
 
 
+def gitlab_merge_step(pr: Pr, repo: Repo) -> str:
+    return f"run `glab mr merge {pr.number} -R https://{repo.gitlab_host}/{repo.name}`"
+
+
 class Host(NamedTuple):
     url_prefix: Callable[[Repo], str]
     merge_step: Callable[[Pr, Repo], str]
@@ -184,6 +197,7 @@ class Host(NamedTuple):
 HOSTS = {
     "github": Host(lambda repo: f"https://github.com/{repo.name}/pull/", github_merge_step, github_fetch),
     "ado": Host(ado.url_prefix, ado_merge_step, ado_fetch),
+    "gitlab": Host(gitlab.url_prefix, gitlab_merge_step, gitlab_fetch),
 }
 
 

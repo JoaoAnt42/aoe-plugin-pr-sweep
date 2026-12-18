@@ -4,7 +4,7 @@ An [Agent of Empires](https://github.com/agent-of-empires/agent-of-empires) plug
 
 Every run it does this for each repository you list:
 
-- Finds your open PRs on GitHub and Azure DevOps.
+- Finds your open PRs on GitHub and Azure DevOps, and your open merge requests on GitLab (experimental).
 - Checks each one for unresolved review threads, changes requested, new comments, merge conflicts and red CI.
 - Launches an aoe session for a PR that needs you, or sends a message to its live session.
 - Batches other people's PRs that are due for your review into one review session per repository.
@@ -14,7 +14,7 @@ Every run it does this for each repository you list:
 
 - aoe 1.28 or newer (plugin API 38).
 - Python 3.11. The install step builds a virtualenv with `python3 -m venv`.
-- `gh` logged in for GitHub repositories, `az` logged in (with the `azure-devops` extension) for Azure DevOps ones.
+- `gh` logged in for GitHub repositories, `az` logged in (with the `azure-devops` extension) for Azure DevOps ones, `glab` logged in for GitLab ones (experimental), once per host: `glab auth login --hostname <host>`.
 - `git`, and a local checkout of every repository you list.
 
 ## Install
@@ -50,6 +50,7 @@ Then set it up in `config.toml` (see below), or in the host Settings in the TUI 
 | `review_prompt` | `Review the pull request {url} and leave your review on it.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. Globs on the plain login: GitHub App logins have no `[bot]` suffix, so list them as `coderabbitai`. See below. |
 | `gh_path` | `gh` | The `gh` executable to run. |
+| `gitlab_hosts` | `gitlab.com` | Hosts whose `origin` remotes count as GitLab, such as a self-managed server. Case-insensitive. Empty means no GitLab repositories. See [GitLab (experimental)](#gitlab-experimental). |
 | `gate` | empty | A shell command run with `sh -c` before each run. While it says no, the PR sweep run is a dry run. It doesn't touch the follow-up job, whose sources each have their own gate. See [Gate](#gate). |
 | `followups` | empty | One item per follow-up source, see "Follow-ups" below. With none, a follow-up run reports "no follow-up sources configured". |
 | `followup_frequency_minutes` | 60 | Minutes between follow-up runs (1 to 1440). It has its own countdown, apart from `frequency_minutes`. |
@@ -66,17 +67,17 @@ Text in a prompt other than its placeholders is sent as typed.
 
 | Field | Default | What it does |
 |---|---|---|
-| `repo` | required | `owner/name` on GitHub, `project/name` on Azure DevOps. Must match the checkout's `origin`. |
+| `repo` | required | `owner/name` on GitHub, `project/name` on Azure DevOps, the full path on GitLab (nested groups too, such as `group/sub/name`). Must match the checkout's `origin`. |
 | `path` | required | Local git checkout. A leading `~` is expanded. |
 | `profile` | required | aoe profile that owns the sessions opened for this repository. |
 | `gh_account` | empty | GitHub account whose token lists your PRs (`gh auth token -u <account>`). GitHub only. |
 | `sweep` | on | Send my open PRs that need action to sessions. |
 | `review` | off | Open one review session per run for other people's PRs that are due. |
-| `merge_command` | empty | Command shown in the ready list. `{url}` is replaced with the PR's url. Empty uses `gh pr merge` or `az repos pr update`. |
+| `merge_command` | empty | Command shown in the ready list. `{url}` is replaced with the PR's url. Empty uses `gh pr merge`, `az repos pr update` or `glab mr merge`. |
 | `azure_config_dir` | empty | Sets `AZURE_CONFIG_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
 | `azure_extension_dir` | empty | Sets `AZURE_EXTENSION_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
 
-The host, the Azure DevOps organization and the project come from the checkout's `origin` remote. A repository item with a missing field, a path that isn't a git checkout, or an `origin` that doesn't name `repo` fails alone. The run reports why, and the other repositories still run.
+The host, the Azure DevOps organization, the GitLab host and the project come from the checkout's `origin` remote. A repository item with a missing field, a path that isn't a git checkout, or an `origin` that doesn't name `repo` fails alone. The run reports why, and the other repositories still run.
 
 `ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`. On GitHub, GraphQL returns GitHub App logins with no `[bot]` suffix (`coderabbitai`, not `coderabbitai[bot]`), so `*[bot]` doesn't match their comments. List those apps by their plain login.
 
@@ -91,6 +92,16 @@ A thread counts as opened by a bot when its first comment is by:
 - The organization's build service, on Azure DevOps.
 
 If a person other than you replies in the thread, it blocks again and is sent again, marked `(bot, a person replied)` on GitHub. Top-level comments and reviews by bots still reach the receive session unless their login is in `ignore_logins`.
+
+### GitLab (experimental)
+
+GitLab support is experimental. The sweep of your own merge requests was checked against recorded `glab` answers from gitlab.com. Review mode was built from the GitLab API docs and has not been recorded, so expect rough edges there.
+
+- A repository whose `origin` is on a host in `gitlab_hosts` is a GitLab repository. Put a self-managed host in `gitlab_hosts` too.
+- The plugin calls `glab api --hostname <host>`, so run `glab auth login --hostname <host>` for each host first. It uses one `glab` login per host.
+- The URL of a merge request must start with `https://<host>/<repo path>/-/merge_requests/`. A host on plain http, or under a relative URL root, fails the repository with a line saying so.
+- The ready list names `glab mr merge <iid> -R https://<host>/<path>`. A `merge_command` still wins.
+- A merge request from a fork gets the usual lines. If it needs a session, that fails alone with `no remote of the checkout names <fork>`.
 
 ### `gh_path`
 
