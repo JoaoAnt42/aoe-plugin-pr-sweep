@@ -1,4 +1,5 @@
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -47,6 +48,7 @@ class Repo:
     name: str = ""
     org_url: str = ""
     project: str = ""
+    gitlab_host: str = ""
 
 
 @dataclass
@@ -74,6 +76,7 @@ class Config:
     receive_prompt: str = DEFAULT_RECEIVE_PROMPT
     review_prompt: str = DEFAULT_REVIEW_PROMPT
     ignore_logins: list[str] = field(default_factory=lambda: ["*[bot]"])
+    gitlab_hosts: list[str] = field(default_factory=lambda: ["gitlab.com"])
     launch_cap: int = 5
     ci_rounds: int = 3
     gh_path: str = "gh"
@@ -85,7 +88,7 @@ class Config:
     followup_dry_run: bool = True
 
 
-def parse_remote(url: str) -> tuple[str, dict[str, str]] | None:
+def parse_remote(url: str, gitlab_hosts: Sequence[str] = ()) -> tuple[str, dict[str, str]] | None:
     url = url.strip()
     for pattern in GITHUB_REMOTES:
         found = pattern.match(url)

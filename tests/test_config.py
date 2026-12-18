@@ -1,9 +1,11 @@
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from pr_sweep import config
+from pr_sweep import config, sweep
+from pr_sweep.models import Pr
 
 GITHUB_ORIGIN = "git@github.com:acme/widgets.git"
 ADO_ORIGIN = "https://example-org@dev.azure.com/example-org/Shop/_git/storefront"
@@ -54,6 +56,35 @@ def test_parse_remote_reads_github_and_azure_devops_remotes(url, expected):
     assert config.parse_remote(url) == expected
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "git@gitlab.com:group/sub/repo.git",
+        "https://gitlab.com/group/sub/repo.git",
+        "https://oauth2:glpat-secret@GitLab.com/group/sub/repo.git",
+        "https://user@gitlab.com/group/sub/repo",
+        "ssh://git@gitlab.com:2222/group/sub/repo.git",
+    ],
+)
+def test_parse_remote_reads_gitlab_remotes_with_nested_groups_dropping_port_and_credentials(url):
+    assert config.parse_remote(url, ["gitlab.com"]) == (
+        "group/sub/repo",
+        {"host": "gitlab", "gitlab_host": "gitlab.com"},
+    )
+
+
+def test_parse_remote_matches_the_gitlab_host_case_insensitively_and_returns_it_lowercased():
+    assert config.parse_remote("git@Git.Example.ORG:team/repo.git", ["git.example.org"]) == (
+        "team/repo",
+        {"host": "gitlab", "gitlab_host": "git.example.org"},
+    )
+
+
+def test_parse_remote_ignores_a_host_that_is_not_listed():
+    assert config.parse_remote("git@git.example.org:team/repo.git", ["gitlab.com"]) is None
+    assert config.parse_remote("git@gitlab.com:team/repo.git") is None
+
+
 def test_settings_without_repos_report_no_repos_configured():
     cfg = config.load({})
 
@@ -98,10 +129,10 @@ def test_load_derives_remote_fields_and_expands_home(
         (lambda bad, root, _origins: bad.update(path=str(root / "absent")), {"work"}, "no git checkout"),
         (
             lambda bad, root, origins: bad.update(
-                path=checkout(root, "elsewhere", origins, "git@gitlab.com:acme/widgets.git")
+                path=checkout(root, "elsewhere", origins, "git@git.example.org:acme/widgets.git")
             ),
             {"work"},
-            "origin is not GitHub or Azure DevOps",
+            "origin is not GitHub, Azure DevOps or a GitLab host",
         ),
         (
             lambda bad, root, origins: bad.update(
@@ -146,6 +177,64 @@ def test_bad_repo_item_fails_alone_with_a_line_and_a_partial_profile(tmp_path, o
     assert "repos[1]" in cfg.lines[0]
     assert reason in cfg.lines[0]
     assert cfg.partial_profiles == partial
+
+
+@pytest.mark.parametrize(
+    ("settings", "origin", "loads"),
+    [
+        ({}, "git@gitlab.com:group/sub/repo.git", True),
+        ({}, "git@git.example.org:group/sub/repo.git", False),
+        ({"gitlab_hosts": ["git.example.org"]}, "git@git.example.org:group/sub/repo.git", True),
+        ({"gitlab_hosts": ["git.example.org"]}, "git@gitlab.com:group/sub/repo.git", False),
+        ({"gitlab_hosts": "git.example.org"}, "git@gitlab.com:group/sub/repo.git", True),
+        ({"gitlab_hosts": []}, "git@gitlab.com:group/sub/repo.git", False),
+    ],
+)
+def test_a_remote_loads_as_gitlab_only_on_a_host_in_gitlab_hosts(tmp_path, origins, settings, origin, loads):
+    path = checkout(tmp_path, "lab", origins, origin)
+
+    cfg = config.load({**settings, "repos": [item(path, "group/sub/repo")]})
+
+    if not loads:
+        assert cfg.repos == []
+        assert "origin is not GitHub, Azure DevOps or a GitLab host" in cfg.lines[0]
+        return
+    assert cfg.lines == []
+    assert [(r.host, r.name, r.gitlab_host) for r in cfg.repos] == [
+        ("gitlab", "group/sub/repo", origin.split("@")[1].split(":")[0])
+    ]
+
+
+def test_gitlab_hosts_defaults_to_gitlab_dot_com():
+    assert config.load({}).gitlab_hosts == ["gitlab.com"]
+
+
+def test_a_gitlab_origin_with_credentials_and_a_port_loads_with_the_bare_lowercase_host(tmp_path, origins):
+    path = checkout(tmp_path, "lab", origins, "https://oauth2:glpat-secret@Git.Example.ORG:8443/group/sub/repo.git")
+
+    cfg = config.load({"gitlab_hosts": ["git.example.org"], "repos": [item(path, "group/sub/repo")]})
+
+    assert cfg.lines == []
+    assert [(r.host, r.name, r.gitlab_host) for r in cfg.repos] == [("gitlab", "group/sub/repo", "git.example.org")]
+
+
+@pytest.mark.parametrize(
+    ("name", "host", "short"),
+    [
+        ("group/sub/repo", "gitlab", "repo"),
+        ("acme/widgets", "github", "widgets"),
+        ("Shop/storefront", "ado", "storefront"),
+    ],
+)
+def test_the_short_name_is_the_last_path_segment_and_titles_use_it(name, host, short):
+    repo = config.Repo(repo=name, path=Path("/x"), profile="work", host=host, name=name)
+
+    assert config.short_name(repo) == short
+    assert (
+        sweep.title_of(repo, Pr("u", 7, None, "s", "b", datetime.now(UTC), [], [], None, "t", "MERGEABLE"))
+        == f"pr-{short}-7"
+    )
+    assert sweep.review_title(repo) == f"review-{short}"
 
 
 def test_an_azure_devops_item_needs_no_gh_account(tmp_path, origins):
