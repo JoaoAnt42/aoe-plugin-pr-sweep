@@ -1,7 +1,7 @@
 name: PR Title Check
 
 # Enforce Conventional Commits on the PR title. Squash-merge makes the title the
-# commit subject git-cliff consumes for CHANGELOG.md. Mirrors the AoE core check.
+# commit subject release-please reads for CHANGELOG.md. Mirrors the AoE core check.
 
 # pull_request, not AoE core's pull_request_target: GitHub blocks that event in
 # public repos by default, and the action only reads the title.
@@ -21,7 +21,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # Keep in sync with cliff.toml commit_parsers.
+          # Keep in sync with release-please-config.json changelog-sections.
           types: |
             feat
             fix

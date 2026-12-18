@@ -1,20 +1,92 @@
 name: Release
 
-# Tag vX.Y.Z to publish a GitHub Release with a source archive and its sha256.
-# Agent of Empires can install the plugin from the archive (or from source).
+# Merging the release-please PR (release-please.yml) creates the `vX.Y.Z` tag and
+# a GitHub Release whose notes are that version's CHANGELOG.md section, having
+# already bumped src/pr_sweep/__init__.py and aoe-plugin.toml. This workflow
+# re-runs the checks, refuses a tag that disagrees with either version field, and
+# attaches a source archive and its sha256 to that release. Copied from the Desks
+# plugin.
+#
+# It runs two ways. `workflow_call` is how release-please.yml reaches it on the
+# run that created the release: a release created with GITHUB_TOKEN starts no
+# `published` workflow, and calling a reusable workflow is not an event, so no
+# PAT is involved. `workflow_dispatch` (`gh workflow run release.yml -f
+# tag=vX.Y.Z`) publishes a version cut by hand, creating the tag and the release
+# when there is none yet, from main only.
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: true
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  # `inputs` covers both entry points, so checkout and publishing agree.
+  RELEASE_TAG: ${{ inputs.tag }}
+
+# Two runs for one tag would race over the same release: one flips it from
+# created to uploaded or replaces its assets while the other does the same.
+# Serialize them, and never cancel one mid-publication. Other tags are
+# unaffected, so an unrelated release never waits.
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - name: Resolve the ref to release
+        id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Only a 404 means "no such tag". `gh api -i` prints the status line
+          # first (and exits non-zero for an error status), so a rate limit,
+          # 5xx or network failure is told apart from an absent tag instead of
+          # silently falling back to this commit and clobbering the real
+          # release's assets with a different commit's archive.
+          RESPONSE="$(gh api -i "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>&1 || true)"
+          STATUS="$(printf '%s\n' "$RESPONSE" | awk 'NR == 1 && /^HTTP\// {print $2}')"
+          case "$STATUS" in
+            200)
+              echo "ref=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              # Releases are cut from main. A dispatch on a branch that also
+              # happened to carry the same version fields would otherwise
+              # publish unmerged code and tag it as the release.
+              if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+                echo "::error::${RELEASE_TAG} does not exist, and only main may create it. This run is on ${GITHUB_REF}."
+                exit 1
+              fi
+              echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+              echo "::notice::${RELEASE_TAG} does not exist yet; releasing ${GITHUB_SHA} and tagging it there."
+              ;;
+            *)
+              echo "::error::Could not look up ${RELEASE_TAG} (HTTP status '${STATUS:-none}'). Not treating that as a missing tag."
+              printf '%s\n' "$RESPONSE"
+              exit 1
+              ;;
+          esac
+
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+          persist-credentials: false
 
       - uses: astral-sh/setup-uv@v10.4.2
         with:
@@ -23,19 +95,68 @@ jobs:
       - run: uv sync
       - run: uv run ruff check . && uv run mypy src && uv run pytest
 
+      - name: No symlinks in the tree
+        run: test -z "$(git ls-files -s | awk '$1 == "120000"')"
+
+      - name: Validate version matches tag
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${RELEASE_TAG#v}"
+          INIT_VERSION="$(python3 -c 'import pathlib,re; print(re.search(r"__version__ = \"([^\"]+)\"", pathlib.Path("src/pr_sweep/__init__.py").read_text()).group(1))')"
+          MANIFEST_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("aoe-plugin.toml","rb"))["version"])')"
+          echo "tag:             $TAG_VERSION"
+          echo "__init__.py:     $INIT_VERSION"
+          echo "aoe-plugin.toml: $MANIFEST_VERSION"
+          if [ "$INIT_VERSION" != "$TAG_VERSION" ] || [ "$MANIFEST_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Tag $RELEASE_TAG disagrees with __init__.py ($INIT_VERSION) or aoe-plugin.toml ($MANIFEST_VERSION)."
+            echo "Tags come from merging the release-please PR, which bumps both first."
+            exit 1
+          fi
+
       - name: Build source archive
         run: |
-          TAG=${{ github.ref_name }}
-          NAME=pr-sweep-${TAG}
+          set -euo pipefail
+          NAME="pr-sweep-${RELEASE_TAG}"
           git archive --format=tar.gz --prefix="${NAME}/" -o "${NAME}.tar.gz" HEAD
           sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
-      - name: Publish release
+          cat "${NAME}.tar.gz.sha256"
+
+      - name: Extract release notes
+        run: |
+          set -euo pipefail
+          # The release PR writes this version's section into CHANGELOG.md, in
+          # release-please's `## [0.1.3](link) (date)` form. Accept the bare
+          # `## 0.1.2` headings the earlier releases were written with too.
+          awk -v v="${RELEASE_TAG#v}" '
+            index($0, "## ") == 1 {
+              if (found) exit
+              found = (index($0, "## [" v "]") == 1) || ($0 == "## " v)
+              next
+            }
+            found
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "No user-facing changes." > release-notes.md
+          fi
+          cat release-notes.md
+
+      - name: Attach the archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG=${{ github.ref_name }}
-          NAME=pr-sweep-${TAG}
-          gh release create "${TAG}" \
-            --title "${TAG}" \
-            --generate-notes \
-            "${NAME}.tar.gz" "${NAME}.tar.gz.sha256"
+          set -euo pipefail
+          NAME="pr-sweep-${RELEASE_TAG}"
+          # release-please already created this release; only a hand-cut tag from
+          # the dispatch fallback still needs one.
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              "${NAME}.tar.gz" "${NAME}.tar.gz.sha256" --clobber
+          else
+            # The tag does not exist, so this creates it on the commit that was
+            # checked out and validated rather than wherever main points later.
+            gh release create "${RELEASE_TAG}" \
+              --target "$(git rev-parse HEAD)" \
+              --title "${RELEASE_TAG}" \
+              --notes-file release-notes.md \
+              "${NAME}.tar.gz" "${NAME}.tar.gz.sha256"
+          fi
