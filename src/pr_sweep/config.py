@@ -16,6 +16,10 @@ ADO_REMOTES = (
     re.compile(r"^git@ssh\.dev\.azure\.com:v3/([^/]+)/([^/]+)/([^/]+?)(?:\.git)?/?$"),
     re.compile(r"^https://(?:[^@/]+@)?dev\.azure\.com/([^/]+)/([^/]+)/_git/([^/]+?)(?:\.git)?/?$"),
 )
+GITLAB_REMOTES = (
+    re.compile(r"^(?:[^@/:]+@)?([^@/:]+):((?:[^/]+/)+[^/]+?)(?:\.git)?/?$"),
+    re.compile(r"^(?:https|ssh)://(?:[^@/]+@)?([^@/:]+)(?::\d+)?/((?:[^/]+/)+[^/]+?)(?:\.git)?/?$"),
+)
 INBOX_MODES = ("overall", "per_profile")
 FREQUENCY_BOUNDS = (1, 1440)
 
@@ -61,7 +65,7 @@ class Source:
 
 
 def short_name(repo: Repo) -> str:
-    return repo.name.split("/", 1)[1]
+    return repo.name.rsplit("/", 1)[1]
 
 
 @dataclass
@@ -99,6 +103,11 @@ def parse_remote(url: str, gitlab_hosts: Sequence[str] = ()) -> tuple[str, dict[
         if found:
             org, project, name = (unquote(part) for part in found.groups())
             return f"{project}/{name}", {"host": "ado", "org": org, "project": project, "repo": name}
+    known = {host.lower() for host in gitlab_hosts}
+    for pattern in GITLAB_REMOTES:
+        found = pattern.match(url)
+        if found and found[1].lower() in known:
+            return found[2], {"host": "gitlab", "gitlab_host": found[1].lower()}
     return None
 
 
@@ -125,7 +134,7 @@ def _home(value: str) -> str:
     return str(_expand(value)) if value else ""
 
 
-def _build_repo(item: dict[str, Any]) -> Repo:
+def _build_repo(item: dict[str, Any], gitlab_hosts: Sequence[str]) -> Repo:
     repo = _text(item.get("repo"))
     if not repo:
         raise ValueError("missing repo")
@@ -141,9 +150,9 @@ def _build_repo(item: dict[str, Any]) -> Repo:
     result = run(["git", "-C", str(path), "remote", "get-url", "origin"])
     if result.returncode:
         raise ValueError(f"no origin remote at {path}")
-    parsed = parse_remote(result.stdout)
+    parsed = parse_remote(result.stdout, gitlab_hosts)
     if parsed is None:
-        raise ValueError("origin is not GitHub or Azure DevOps")
+        raise ValueError("origin is not GitHub, Azure DevOps or a GitLab host")
     name, info = parsed
     if name.lower() != repo.lower():
         raise ValueError(f"origin names {name}")
@@ -165,6 +174,7 @@ def _build_repo(item: dict[str, Any]) -> Repo:
         azure_extension_dir=_home(_text(item.get("azure_extension_dir"))),
         host=info["host"],
         name=name,
+        gitlab_host=info.get("gitlab_host", ""),
         **fields,
     )
 
@@ -182,7 +192,7 @@ def _load_repos(raw: Any, cfg: Config) -> None:
             continue
         profile = _text(item.get("profile"))
         try:
-            cfg.repos.append(_build_repo(item))
+            cfg.repos.append(_build_repo(item, cfg.gitlab_hosts))
         except ValueError as error:
             cfg.lines.append(_item_problem(label, item.get("repo"), error))
             if profile:
@@ -262,6 +272,9 @@ def load(settings: dict[str, Any]) -> Config:
     logins = settings.get("ignore_logins")
     if isinstance(logins, list):
         cfg.ignore_logins = [login.strip() for login in logins if isinstance(login, str) and login.strip()]
+    hosts = settings.get("gitlab_hosts")
+    if isinstance(hosts, list):
+        cfg.gitlab_hosts = [host.strip() for host in hosts if isinstance(host, str) and host.strip()]
     _load_repos(settings.get("repos"), cfg)
     _load_followups(settings.get("followups"), cfg)
     return cfg

@@ -152,6 +152,13 @@ type = "string_list"
 default = ["*[bot]"]
 
 [[settings]]
+key = "gitlab_hosts"
+label = "GitLab hosts"
+description = "Hosts whose origin remotes count as GitLab, for example a self-managed server. Case-insensitive. Empty means no GitLab repositories."
+type = "string_list"
+default = ["gitlab.com"]
+
+[[settings]]
 key = "launch_cap"
 label = "New sessions per run"
 description = "Most new sessions one run may open across all profiles, at most one per profile."
