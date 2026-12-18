@@ -636,7 +636,7 @@ def last_lines(error, after=0):
         ("idle", "we may hit a rate limit if we poll this often", 0, None, True),
         ("idle", "all done, waiting for review", 0, None, True),
         ("idle", "", 0, None, True),
-        ("idle", "You've hit your limit", 1, None, True),
+        ("idle", "You've hit your limit", 1, launcher.UNREAD, True),
     ],
 )
 def test_stall_reason_is_a_fixed_reason_from_the_status_and_the_last_lines_of_an_idle_pane(

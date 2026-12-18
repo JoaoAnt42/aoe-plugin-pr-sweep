@@ -343,7 +343,9 @@ A session in any other status, or an idle one with no error at the bottom of its
 
 A line is sent once for each session and reason. If the session recovers and stalls again, it is sent again. A new reason for the same session is sent too. No text from the session's pane is ever passed on, only the fixed reason, because the pane can hold text from a PR.
 
-To find the reason, the run calls `aoe session show --json` for each live session it opened. For an idle one it also calls `aoe session capture` and reads the last 15 non-empty lines. A Claude turn killed by an API error leaves the session idle, so only the pane tells it apart from a finished one.
+To find the reason, the run calls `aoe session show --json` for each live session it opened. For an idle one it also calls `aoe session capture` and reads the last 15 non-empty lines. A Claude turn killed by an API error leaves the session idle, so only the pane tells it apart from a finished one. If the capture fails, the session keeps its record and gets no line that run.
+
+Profiles with a repository that has `sweep` on are checked every run. A profile whose repositories are all review only is checked only in a run where a review is due there and its review session already exists, so it makes no `aoe` call when nothing is due.
 
 The lines under "Handled by a session" name the session:
 
@@ -402,10 +404,9 @@ A profile gets one session at a time:
 - A profile gets no new session while a live session PR Sweep opened in it exists. That means a session titled `pr-<repo>-<number>` or `review-<repo>` for a repository on that profile, in any status, stopped included.
 - A run opens at most one new session per profile.
 - A deferred PR is not recorded, so the next run looks at it again. The run status shows `defer <url>: profile <p> busy with <title>`, or `defer <repo>: ...` for a review batch.
-- Sends to a PR's existing session still happen.
+- Sends to a PR's existing session still happen. If its agent exited or its tmux session is gone, `aoe send` restarts the agent first.
 - Archive or delete a finished session to free its profile.
 - A stalled session (see [What the inbox says](#what-the-inbox-says)) still blocks its profile. Each run shows `stalled <title> (<id8>, profile <p>): <reason>` in the home pane while it stays that way.
-- New feedback for a PR whose own session exited or stopped is held, not sent and not recorded. The run status shows `defer <url>: session <title> (<id8>) is stalled`. Archive the session and the next run handles the PR as usual.
 - Inbox sessions and your own sessions don't count.
 
 Because sessions are created through the CLI and not through the host's plugin session calls, they bypass the host's plugin session limits (profile binding, structured sessions only, 5 active per plugin). They run as terminal sessions in whichever profile you set on the repository item. That is why the plugin requests `process.spawn`.

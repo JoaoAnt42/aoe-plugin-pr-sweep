@@ -34,6 +34,7 @@ PANE_ERRORS = (
     ("billing: credit balance too low", re.compile(r"^\W*Credit balance is too low", re.IGNORECASE)),
 )
 API_ERROR = re.compile(r"^\W*API Error: (\d{3})\b")
+UNREAD = "pane unread"
 
 
 @dataclass(kw_only=True)
@@ -77,7 +78,7 @@ def _live_sessions(profile: str) -> list[Live]:
         return [
             _live(item) for item in json.loads(result.stdout) if item["state"] == "live" and item["profile"] == profile
         ]
-    except (ValueError, LookupError, TypeError, AttributeError, Failed):
+    except (ValueError, LookupError, TypeError, Failed):
         raise Failed("aoe list gave an unexpected answer") from None
 
 
@@ -242,7 +243,7 @@ def stall_reason(profile: str, session_id: str) -> str | None:
         raise Failed(reason(shown))
     try:
         status = typed(json.loads(shown.stdout), str, "status").lower()
-    except (ValueError, LookupError, TypeError, AttributeError, Failed):
+    except (ValueError, LookupError, TypeError, Failed):
         raise Failed("aoe session show gave an unexpected answer") from None
     if status == "error":
         return "the agent exited"
@@ -251,7 +252,7 @@ def stall_reason(profile: str, session_id: str) -> str | None:
     if status != "idle":
         return None
     captured = run(_capture_command(profile, session_id))
-    return None if captured.returncode else _pane_error(captured.stdout)
+    return UNREAD if captured.returncode else _pane_error(captured.stdout)
 
 
 def _kickoff_landed(profile: str, session_id: str, kickoff: Path) -> bool:
