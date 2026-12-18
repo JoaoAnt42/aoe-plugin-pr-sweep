@@ -3688,6 +3688,7 @@ def test_gitlab_review_mrs_that_are_skipped_say_why_and_the_rest_are_batched_one
     h.add_gitlab(
         "team/more",
         SELF_MANAGED,
+        profile="other",
         review_only=True,
         review_prs=[glab_review(n, "team/more", SELF_MANAGED) for n in (1, 2)],
     )
