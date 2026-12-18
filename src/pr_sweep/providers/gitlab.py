@@ -161,11 +161,12 @@ def read_rollup(repo: Repo, single: Any, sha: str, number: int) -> str | None:
     pipeline = single["head_pipeline"]
     if pipeline is None:
         return None
-    if typed(pipeline, str, "sha") != sha:
+    pipeline_sha = typed(pipeline, str, "sha")
+    if pipeline_sha != sha:
         # A merged-results or merge-train pipeline runs on a merge commit whose parent is the MR head
         if typed(pipeline, str, "ref") not in (f"refs/merge-requests/{number}/{kind}" for kind in ("merge", "train")):
             return None
-        commit = glab_json(repo, project_endpoint(repo, f"repository/commits/{typed(pipeline, str, 'sha')}"))
+        commit = glab_json(repo, project_endpoint(repo, f"repository/commits/{pipeline_sha}"))
         if sha not in typed(commit, list, "parent_ids"):
             return None
     return ROLLUPS.get(typed(pipeline, str, "status"), "PENDING")

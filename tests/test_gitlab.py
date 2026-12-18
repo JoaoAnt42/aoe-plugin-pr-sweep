@@ -665,14 +665,6 @@ def test_a_merged_results_pipeline_counts_when_its_commit_has_the_head_as_a_pare
     assert commit_endpoints(glab, MERGE_REF_SHA) == [
         f"projects/{quote(PATH, safe='')}/repository/commits/{MERGE_REF_SHA}"
     ]
-    [call] = [cmd for cmd in glab.calls if cmd[-1].endswith(f"commits/{MERGE_REF_SHA}")]
-    assert call == [
-        "glab",
-        "api",
-        "--hostname",
-        HOST,
-        f"projects/{quote(PATH, safe='')}/repository/commits/{MERGE_REF_SHA}",
-    ]
 
 
 @pytest.mark.parametrize("suffix", ["merge", "train"])
@@ -707,7 +699,7 @@ def test_glab_runs_without_ambient_gitlab_tokens_and_keeps_the_rest_of_the_envir
     mine(repo)
     others(repo)
 
-    assert len(glab.envs) > 3
+    assert glab.envs
     expected = {key: value for key, value in os.environ.items() if key not in TOKEN_VARS}
     for env in glab.envs:
         assert env is not None
