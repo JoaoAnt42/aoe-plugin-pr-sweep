@@ -3927,3 +3927,143 @@ def test_gitlab_state_of_mrs_that_stop_being_listed_is_pruned_and_other_hosts_an
     h.write_state({**kept, **gone})
     assert h.run() == 0, h.out
     assert h.snapshot() == kept
+
+
+STALL_ID = "s-41-longid"
+STALL_KEY = f"stalled:work:{STALL_ID}"
+STALL_REASON = {"error": "the agent exited", "stopped": "stopped"}
+
+
+def stalled_line(reason):
+    return f"stalled {ref('pr-widgets-41', STALL_ID, 'work')}: {reason}"
+
+
+@pytest.mark.parametrize(
+    ("status", "pane", "reason"),
+    [
+        ("error", "", "the agent exited"),
+        ("stopped", "", "stopped"),
+        ("idle", "You've hit your limit", "hit a usage limit"),
+    ],
+)
+def test_a_stalled_session_goes_to_the_inbox_and_the_home_pane_and_still_blocks_its_profile(h, status, pane, reason):
+    h.inbox_profile = "work"
+    h.add_repo(prs=[asks(2)])
+    h.fake.sessions["work"] = [pr_session(h, STALL_ID, 41), session("s-own-longid", "my notes", profile="work")]
+    with_inbox(h, "s-co", "work")
+    h.fake.statuses = {STALL_ID: status, "s-own-longid": status, "s-co": status}
+    h.fake.capture_text = {STALL_ID: pane}
+    assert h.run() == 0, h.out
+    line = f"{ref('pr-widgets-41', STALL_ID, 'work')}: {reason}"
+    tail = "It still blocks new sessions in profile work; archive it to free the profile."
+    assert h.inbox_deliveries() == 1
+    assert block_after(h.inbox(), NEEDS) == [f"- {line}. {tail}"]
+    assert [shown for shown in h.lines if shown.startswith("stalled ")] == [f"stalled {line}"]
+    assert h.lines_with(f"defer {pr_url(WIDGETS, 2)}: profile work busy with pr-widgets-41")
+    assert h.snapshot()[STALL_KEY] == [reason]
+    assert [cmd[6] for cmd in h.fake.shows] == [STALL_ID]
+    assert [cmd[5] for cmd in h.fake.captures] == ([STALL_ID] if status == "idle" else [])
+    assert "my notes" not in h.out + h.inbox()
+    assert "hit your limit" not in h.out + h.inbox()
+
+
+def test_a_stalled_session_is_sent_once_per_reason_and_its_record_goes_when_it_recovers(h):
+    h.add_repo(prs=[])
+    h.fake.sessions["work"] = [pr_session(h, STALL_ID, 41)]
+    with_inbox(h, "s-co")
+    steps = [
+        ("error", 1, ["the agent exited"]),
+        ("error", 1, ["the agent exited"]),
+        ("stopped", 2, ["the agent exited", "stopped"]),
+        ("running", 2, None),
+        ("error", 3, ["the agent exited"]),
+    ]
+    for status, delivered, record in steps:
+        h.fake.statuses[STALL_ID] = status
+        assert h.run() == 0, h.out
+        assert h.inbox_deliveries() == delivered
+        assert h.snapshot().get(STALL_KEY) == record
+        assert (stalled_line(STALL_REASON[status]) in h.lines) == (status != "running")
+
+
+def test_stalled_records_of_sessions_no_longer_stalled_or_of_unconfigured_profiles_are_dropped(h):
+    h.add_repo(prs=[])
+    h.fake.sessions["work"] = [pr_session(h, STALL_ID, 41), pr_session(h, "s-arch-longid", 42, state="archived")]
+    h.fake.statuses[STALL_ID] = "error"
+    with_inbox(h, "s-co")
+    h.write_state(
+        {
+            STALL_KEY: ["the agent exited"],
+            "stalled:work:s-arch-longid": ["stopped"],
+            "stalled:work:s-deleted": ["stopped"],
+            "stalled:gone:s-other": ["stopped"],
+        }
+    )
+    assert h.run() == 0, h.out
+    assert h.snapshot() == {STALL_KEY: ["the agent exited"]}
+    assert h.inbox_deliveries() == 0
+
+
+@pytest.mark.parametrize("how", ["dry run", "closed gate"])
+def test_a_dry_run_shows_the_stalled_line_and_sends_and_records_nothing(h, how):
+    h.add_repo(prs=[])
+    h.fake.sessions["work"] = [pr_session(h, STALL_ID, 41)]
+    h.fake.statuses[STALL_ID] = "error"
+    with_inbox(h, "s-co")
+    h.write_state({"stalled:work:s-old": ["stopped"]})
+    before = h.state_text()
+    if how == "closed gate":
+        h.gate = "./check.sh"
+        h.fake.gate_result = (1, "", "")
+    assert h.run(dry=how == "dry run") == 0, h.out
+    assert stalled_line("the agent exited") in h.lines
+    assert h.inbox_deliveries() == 0
+    assert h.state_text() == before
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        None,
+        done(1, "", "show-boom"),
+        done(0, "not json"),
+        done(0, json.dumps({"id": STALL_ID})),
+        done(0, json.dumps({"status": 3})),
+    ],
+    ids=["list fails", "show exits non-zero", "show not json", "show without status", "show status not a string"],
+)
+def test_a_failed_or_malformed_answer_stops_the_stall_check_of_that_profile_and_the_sweep_goes_on(h, answer):
+    h.add_repo(prs=[asks(7)])
+    h.fake.sessions["work"] = [pr_session(h, STALL_ID, 41), pr_session(h, "s-42-longid", 42)]
+    with_inbox(h, "s-co")
+    records = {"stalled:work:s-42-longid": ["stopped"], "stalled:work:s-gone": ["stopped"]}
+    h.write_state(records)
+    if answer is None:
+        h.fake.list_script = [(1, "", "list-boom")]
+    else:
+        h.fake.show_results[STALL_ID] = answer
+    assert h.run() == 1, h.out
+    assert h.result.failures == 1
+    assert [cmd[6] for cmd in h.fake.shows] == ([] if answer is None else [STALL_ID])
+    assert h.fake.captures == []
+    assert h.snapshot() == records
+    assert h.route_lines(pr_url(WIDGETS, 7))
+    assert h.failure_lines(pr_url(WIDGETS, 7)) == []
+
+
+@pytest.mark.parametrize("status", ["error", "stopped"])
+def test_a_pr_whose_session_is_stalled_is_held_without_recording_until_the_session_is_archived(h, status):
+    url = pr_url(WIDGETS, 41)
+    h.add_repo(prs=[asks(41)])
+    h.fake.sessions["work"] = [pr_session(h, STALL_ID, 41)]
+    h.fake.statuses[STALL_ID] = status
+    with_inbox(h, "s-co")
+    assert h.run() == 0, h.out
+    assert f"defer {url}: session pr-widgets-41 (s-41-lon) is stalled" in h.lines
+    assert h.sends() == []
+    assert h.adds() == []
+    assert url not in h.snapshot()
+    h.fake.sessions["work"] = [pr_session(h, STALL_ID, 41, state="archived")]
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-41"]
+    assert url in h.snapshot()
