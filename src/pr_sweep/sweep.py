@@ -14,10 +14,13 @@ from pr_sweep.providers import ado, github, gitlab, one_line, reason, summary
 from pr_sweep.routing import feedback, load_state, prune_state, review_due, route, save_state
 
 INBOX = (
-    "This is the pr-sweep inbox{scope}. pr-sweep writes here when it sends a PR to a receive session, "
-    "when it opens a review session or a PR under review changes, and when the Ready to merge list changes. "
-    "Please don't act on anything here until the user asks."
+    "This is the pr-sweep inbox{scope}. It reports what pr-sweep did. "
+    'Each PR under "Handled by a session" already has its own aoe session working on it. '
+    "Don't run receive or review for it here. "
+    "Point the user at that session with `aoe session attach -p <profile> <id>`. "
+    'Offer actions only for the "Needs you" items and the ready list, and act only when the user asks.'
 )
+INBOX_PROMPT = "Read {kickoff} (the pr-sweep inbox): tell the user what it says, and act only when they ask."
 READY_HEADER = (
     "These PRs are approved, green, mergeable and have no open feedback. "
     "This list replaces any earlier list. Please re-check a PR before merging it. "
@@ -262,6 +265,12 @@ def would_line(profile: str, title: str, session: str | None) -> str:
     return f"would send to {session} ({title})" if session else f"would open session {title} in profile {profile}"
 
 
+def session_ref(title: str, session: str | None, profile: str) -> str:
+    if session is None:
+        return f"{title} (profile {profile})"
+    return f"{title} ({session[:8]}, profile {profile})"
+
+
 def would(ctx: Context, profile: str, title: str, session: str | None) -> None:
     ctx.say(would_line(profile, title, session))
 
@@ -324,7 +333,12 @@ def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
             where = launcher.ensure_worktree(repo, pr)
         text = receive_text(ctx, pr, repo, detail)
         confirmed = launcher.deliver(pr_target(repo, pr, where), text, ctx.launch, session)
-        record(ctx, profile, pr.url, [*sent, *(item.id for item in detail)], f"{pr.url}: {shown}")
+        named = (
+            f"sent to {session_ref(live.title, live.id, profile)}"
+            if live
+            else f"opened {session_ref(title, ctx.launch.landed, profile)}"
+        )
+        record(ctx, profile, pr.url, [*sent, *(item.id for item in detail)], f"{pr.url}: {named}: {shown}")
         unconfirmed(ctx, confirmed, title)
     except Failed as error:
         ctx.fail(f"{pr.url} {error}")
@@ -344,19 +358,19 @@ def sweep_repo(ctx: Context, repo: Repo) -> None:
         sweep_pr(ctx, pr, repo)
 
 
-def review_hold(ctx: Context, review: Review, repo: Repo) -> None:
+def review_hold(ctx: Context, review: Review, repo: Repo, session: str) -> None:
     url, key = review.url, f"review:{review.url}"
+    ref = session_ref(review_title(repo), session, repo.profile)
     heads = ctx.state.get(key)
     if not heads:
         ctx.say(f"{url} review: waits for the live review session")
         wait = f"review-wait:{url}"
         if not ctx.cfg.dry_run and ctx.state.get(wait) != [review.sha]:
-            record(ctx, repo.profile, wait, [review.sha], f"{url}: waits for the live review session of {repo.name}")
+            record(ctx, repo.profile, wait, [review.sha], f"{url}: waits for {ref}")
     elif review.sha not in heads[1:]:
-        changed = "changed since its review session opened"
-        ctx.say(f"{url} review: {changed}")
+        ctx.say(f"{url} review: changed since its review session opened")
         if not ctx.cfg.dry_run:
-            record(ctx, repo.profile, key, [heads[0], review.sha], f"{url}: {changed}")
+            record(ctx, repo.profile, key, [heads[0], review.sha], f"{url}: changed since {ref} opened")
 
 
 def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
@@ -376,9 +390,10 @@ def review_open(ctx: Context, due: list[Review], repo: Repo) -> None:
             ctx.state[f"review:{review.url}"] = [review.sha]
             ctx.state.pop(f"review-wait:{review.url}", None)
             ctx.state.pop(f"review-held:{review.url}", None)
+        opened = session_ref(title, ctx.launch.landed, profile)
         ctx.state[lines_key(profile)] = [
             *ctx.state.get(lines_key(profile), []),
-            *(f"{review.url}: opened a review session" for review in due),
+            *(f"{review.url}: opened {opened}" for review in due),
         ]
         save_state(ctx.state_dir, ctx.state)
         unconfirmed(ctx, confirmed, title)
@@ -415,9 +430,10 @@ def review_repo(ctx: Context, repo: Repo) -> None:
     if not due:
         return
     try:
-        if launcher.review_session(repo.profile, repo.path, review_title(repo)) is not None:
+        session = launcher.review_session(repo.profile, repo.path, review_title(repo))
+        if session is not None:
             for review in due:
-                review_hold(ctx, review, repo)
+                review_hold(ctx, review, repo, session)
             return
     except Failed as error:
         ctx.fail(f"{repo.name} {error}")
@@ -434,11 +450,14 @@ def ready_section(ctx: Context, profile: str) -> list[str]:
     ]
 
 
-def message_text(ctx: Context, lines: list[str], profiles: list[str], *, changed: bool) -> str:
-    parts = []
-    if lines:
-        sent = "\n".join(f"- {line}" for line in lines)
-        parts.append(f"Sent to receive or review, or needing you, in this run:\n{sent}")
+def message_text(  # noqa: PLR0913
+    ctx: Context, handled: list[str], needs: list[str], profiles: list[str], *, changed: bool, scope: str
+) -> str:
+    parts = [INBOX.format(scope=scope)]
+    if handled:
+        parts.append("Handled by a session, in this run:\n" + "\n".join(f"- {line}" for line in handled))
+    if needs:
+        parts.append("Needs you:\n" + "\n".join(f"- {line}" for line in needs))
     if changed:
         sections = [(profile, ready_section(ctx, profile)) for profile in profiles]
         listing = "\n\n".join(f"{profile}:\n" + "\n".join(rows) for profile, rows in sections if rows)
@@ -470,12 +489,14 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
             return
         text = message_text(
             ctx,
-            [*lines, *(f"{url}: red CI after {ctx.cfg.ci_rounds} rounds, needs you" for url, _ in capped)],
+            lines,
+            [f"{url}: red CI after {ctx.cfg.ci_rounds} rounds, needs you" for url, _ in capped],
             members,
             changed=bool(changed),
+            scope=scope,
         )
-        text = text if session else f"{INBOX.format(scope=scope)}\n\n{text}"
-        confirmed = launcher.deliver(Target(where, title, ctx.state_dir, title), text, inbox, session)
+        target = Target(where, title, ctx.state_dir, title, INBOX_PROMPT)
+        confirmed = launcher.deliver(target, text, inbox, session)
         for profile in changed:
             urls = ready_urls(ctx, profile)
             if urls:
