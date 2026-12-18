@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from datetime import datetime
 from fnmatch import fnmatchcase
 from subprocess import CompletedProcess
 from typing import Any, TypeVar
@@ -36,6 +37,13 @@ def typed(node: Any, kind: type[T], *keys: str) -> T:
         value = value[key]
     if type(value) is not kind:
         raise Failed(f"{'.'.join(keys)} has the wrong type")
+    return value
+
+
+def moment(node: Any, key: str) -> datetime:
+    value = datetime.fromisoformat(typed(node, str, key))
+    if value.tzinfo is None:
+        raise Failed(f"{key} has no timezone")
     return value
 
 

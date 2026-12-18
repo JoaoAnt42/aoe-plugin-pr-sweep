@@ -30,6 +30,13 @@ def url_prefix(repo: Repo) -> str:
     return f"{repo.org_url}/{quote(repo.project)}/_git/{quote(short_name(repo))}/pullrequest/"
 
 
+def az_prefix(repo: Repo) -> str:
+    if repo.host != "ado":
+        return ""
+    pairs = (("AZURE_CONFIG_DIR", repo.azure_config_dir), ("AZURE_EXTENSION_DIR", repo.azure_extension_dir))
+    return "".join(f"{key}={value} " for key, value in pairs if value)
+
+
 def az_run(repo: Repo, *args: str) -> Any:
     env = dict(os.environ)
     if repo.azure_config_dir:
