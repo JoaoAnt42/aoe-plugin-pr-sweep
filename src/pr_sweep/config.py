@@ -28,9 +28,10 @@ DEFAULT_RECEIVE_PROMPT = (
     "New since the last round:\n{items}"
 )
 DEFAULT_REVIEW_PROMPT = (
-    "Review the pull request {url}. Draft your review, show it, and go on to the next; post nothing until I say so. "
-    "Run its code (tests, builds, scripts) only if GitHub lists its author as OWNER, MEMBER or COLLABORATOR, "
-    "and then in a git worktree of its own, not in this checkout; "
+    "Review the pull request {url}. Draft your review, show it, and go on to the next; "
+    "post nothing until the user says so. Never check out its branch in this checkout. "
+    "Run its code (tests, builds, scripts) only if the PR's author_association in the GitHub API "
+    "is OWNER, MEMBER or COLLABORATOR, and then in a git worktree of its own; "
     "otherwise, and for every Azure DevOps or GitLab PR, review the diff only and say so."
 )
 DEFAULT_FOLLOWUP_PROMPT = (
