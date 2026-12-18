@@ -10,6 +10,12 @@ Every run it does this for each repository you list:
 - Batches other people's PRs that are due for your review into one review session per repository.
 - Keeps an inbox session, titled `pr-sweep`, with the run's notes and a ready-to-merge list.
 
+## See it
+
+https://github.com/user-attachments/assets/ceb8526b-efc3-4df6-86fc-04c16b547a54
+
+The video is an illustration of a run, with made-up repositories, not a recording of a real one. The [slides](docs/media/pr-sweep-slides.pdf) go through it in more detail.
+
 ## Requirements
 
 - aoe 1.28 or newer (plugin API 38).
