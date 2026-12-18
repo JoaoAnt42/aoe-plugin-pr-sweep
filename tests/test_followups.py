@@ -61,7 +61,7 @@ def test_with_no_sources_a_run_calls_nothing_and_says_so(h):
 def test_a_source_with_nothing_due_or_nothing_new_opens_no_session(h):
     h.add_source("empty", [])
     h.add_source("old", [item("1")])
-    h.write_followups({"old:1": [f"Now{NUL}{CHECK}"]})
+    h.write_followups({"old:1": [f"Now{NUL}{CHECK}"], "old:1@sent": [days_ago(1)]})
     assert h.run_followups() == 0, h.out
     assert "empty: nothing due" in h.lines
     assert "old: nothing new" in h.lines
@@ -82,7 +82,9 @@ def test_an_open_source_runs_once_in_its_path_and_every_valid_new_item_is_sent(h
     assert h.fake.shell_calls == [("aws-gate", str(path), 30), ("aws-source", str(path), 120)]
     [text] = h.texts(WORK)
     assert sorted(sections(text)) == ["1", "2"]
-    assert h.sent_state() == {"aws:1": [f"Now{NUL}{CHECK}"], "aws:2": [f"Now{NUL}read the log"]}
+    state = h.sent_state()
+    assert stamps(state) == {"aws:1": [f"Now{NUL}{CHECK}"], "aws:2": [f"Now{NUL}read the log"]}
+    assert sorted(state) == ["aws:1", "aws:1@sent", "aws:2", "aws:2@sent"]
 
 
 def test_a_follow_up_session_keeps_the_execute_prompt(h):
@@ -160,7 +162,7 @@ def test_a_new_session_opens_at_its_profile_first_source_path_even_when_that_sou
     if first_answer == "gate-closed":
         h.fake.shell["aws-gate"] = (3, "", "")
     else:
-        h.write_followups({"aws:a1": [f"Now{NUL}{CHECK}"]})
+        h.write_followups({**stamped("a1"), "aws:a1@sent": [days_ago(1)]})
     assert h.run_followups() == 0, h.out
     [work] = h.fake.launch_log
     assert sorted(sections(work.kickoff.read_text())) == ["b1"]
@@ -172,7 +174,7 @@ def test_a_launched_session_whose_kickoff_is_not_confirmed_is_still_recorded(h):
     h.fake.capture_rc = 1
     assert h.run_followups() == 0, h.out
     assert h.lines_with("kickoff not confirmed") == [f"{WORK} kickoff not confirmed"]
-    assert list(h.sent_state()) == ["aws:1"]
+    assert list(stamps(h.sent_state())) == ["aws:1"]
 
 
 @pytest.mark.parametrize("kind", ["lookup", "add", "send"])
@@ -191,7 +193,7 @@ def test_a_failed_delivery_records_nothing_for_its_profile_and_other_profiles_st
     h.run_followups()
     assert [line for line in h.lines if line.startswith(WORK) and "boom-reason" in line] != []
     assert len(h.texts(HOME)) == 1
-    assert list(h.sent_state()) == ["home:c1"]
+    assert list(stamps(h.sent_state())) == ["home:c1"]
 
 
 def test_an_item_is_sent_once_per_source_id_and_text_and_again_when_its_text_changes(h):
@@ -216,7 +218,7 @@ def test_the_same_id_from_two_sources_is_sent_for_each_source(h):
     assert h.run_followups() == 0, h.out
     [text] = h.texts(WORK)
     assert text.count("## Follow-up 1") == 2
-    assert sorted(h.sent_state()) == ["aws:1", "db:1"]
+    assert sorted(stamps(h.sent_state())) == ["aws:1", "db:1"]
 
 
 @pytest.mark.parametrize(
@@ -238,7 +240,7 @@ def test_a_source_with_unusable_output_fails_alone_and_records_nothing(h, answer
     assert why in line.lower()
     [text] = h.texts(WORK)
     assert sorted(sections(text)) == ["1"]
-    assert list(h.sent_state()) == ["good:1"]
+    assert list(stamps(h.sent_state())) == ["good:1"]
 
 
 def test_malformed_items_are_skipped_with_a_line_and_the_rest_are_still_sent(h):
@@ -376,7 +378,7 @@ def test_a_live_follow_up_run_sends_even_when_the_pr_sweep_is_in_dry_run(h):
     h.add_source("aws", [item("1")])
     assert h.run_followups() == 0, h.out
     assert len(h.texts(WORK)) == 1
-    assert list(h.sent_state()) == ["aws:1"]
+    assert list(stamps(h.sent_state())) == ["aws:1"]
 
 
 @pytest.mark.parametrize(("follow_dry", "sweep_dry", "adds"), [(True, False, 1), (False, True, 0)])
@@ -402,7 +404,7 @@ def test_a_run_touches_only_its_own_state_files(h):
         "kickoffs",
     }
     assert [path.name for path in h.kickoffs.iterdir()] == [f"{WORK}.md"]
-    assert list(h.sent_state()) == ["aws:1"]
+    assert list(stamps(h.sent_state())) == ["aws:1"]
 
 
 @pytest.mark.parametrize("text", ["{not json", "[]", '{"aws:1": "x"}', '{"aws:1": [1]}'])
@@ -430,7 +432,7 @@ def test_a_stop_between_profiles_keeps_what_was_recorded_and_ends_with_the_stopp
     h.add_source("home", [item("c1")], profile="home")
     assert h.run_followups(stop=lambda: len(h.fake.delivered) >= 1) == 0, h.out
     assert [title for title, _ in h.fake.delivered] == [WORK]
-    assert list(h.sent_state()) == ["aws:a1"]
+    assert list(stamps(h.sent_state())) == ["aws:a1"]
     assert h.lines[-1] == STOPPED
 
 
@@ -445,6 +447,10 @@ def test_a_stop_between_sources_runs_no_further_source_and_ends_with_the_stopped
 
 def days_ago(days):
     return (datetime.now(UTC) - timedelta(days=days)).isoformat()
+
+
+def stamps(state):
+    return {key: value for key, value in state.items() if not key.endswith("@sent")}
 
 
 def stamped(*ids):
