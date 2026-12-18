@@ -432,4 +432,3 @@ uv run mypy src
 ```
 
 The tests use fake `gh`, `az`, `git` and `aoe` commands. They need no network and no aoe install.
-
