@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import re
@@ -8,11 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
 from unittest import mock
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from pr_sweep import config, followups, launcher, proc, sweep
 from pr_sweep.config import Config, Repo
-from pr_sweep.providers import ado, github
+from pr_sweep.providers import ado, github, gitlab
 
 GH = "/usr/bin/gh"
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
@@ -39,6 +40,12 @@ LEDGER_NAME = f"{LEDGER_PROJECT}/{LEDGER_REPO}"
 LEDGER_ORG_URL = "https://dev.azure.com/second-org"
 ME_SHOP = "me@shop.example"
 ME_LEDGER = "me@ledger.example"
+
+GITLAB_HOST = "gitlab.com"
+GITLAB_FIXTURES = Path(__file__).parent / "fixtures" / "gitlab"
+GITLAB_RECORDED = "https://gitlab.com/me-dev/pr-sweep-fixtures"
+FORK_PROJECT_ID = 222
+FORK_PATH = "rev-b/widgets"
 
 
 class Bot(str):
@@ -319,6 +326,87 @@ ME = person(ME_SHOP, "Me Dev")
 BUILD_BOT = person("", "Storefront Build Service (example-org)")
 
 
+def glab_url(path, number, host=GITLAB_HOST):
+    return f"https://{host}/{path}/-/merge_requests/{number}"
+
+
+def glab_fixture(name, host=GITLAB_HOST, path=WIDGETS):
+    text = (GITLAB_FIXTURES / name).read_text().replace(GITLAB_RECORDED, f"https://{host}/{path}")
+    return json.loads(text)
+
+
+GLAB_NOTE_IDS = itertools.count(5000)
+
+
+def glab_discussion(discussion_id, *logins, resolved=False):
+    template = glab_fixture("discussions_1.json")[0]
+    base = template["notes"][0]
+    notes = [
+        {**base, "id": next(GLAB_NOTE_IDS), "author": {**base["author"], "username": login}, "resolved": resolved}
+        for login in logins
+    ]
+    return {**template, "id": discussion_id, "resolved": resolved, "notes": notes}
+
+
+def glab_mr(
+    number,
+    path=WIDGETS,
+    host=GITLAB_HOST,
+    *,
+    author=ACCOUNT,
+    draft=False,
+    title="Rename widget",
+    branch=None,
+    status="mergeable",
+    pipeline="success",
+    approvers=(),
+    discussions=(),
+    fork=None,
+    gone=False,
+):
+    mr = glab_fixture("mr_2.json", host, path)
+    sha = head_of(number)
+    mr.update(
+        iid=number,
+        web_url=glab_url(path, number, host),
+        sha=sha,
+        source_branch=branch or f"feat/pr-{number}",
+        title=title,
+        draft=draft,
+        detailed_merge_status=status,
+        has_conflicts=False,
+        author={**mr["author"], "username": author},
+    )
+    for key in ("head_pipeline", "pipeline"):
+        mr[key] = None if pipeline is None else {**mr[key], "status": pipeline, "sha": sha}
+    projects = {}
+    if gone:
+        mr["source_project_id"] = None
+    elif fork:
+        mr["source_project_id"] = FORK_PROJECT_ID
+        projects[FORK_PROJECT_ID] = {**glab_fixture("project.json", host, path), "id": FORK_PROJECT_ID}
+        projects[FORK_PROJECT_ID]["path_with_namespace"] = fork
+    approvals = glab_fixture("approvals_2.json", host, path)
+    template = approvals["approved_by"][0]
+    approvals["approved_by"] = [{**template, "user": {**template["user"], "username": login}} for login in approvers]
+    commit = {**glab_fixture("commit_1.json", host, path), "id": sha, "committed_date": HEAD_DATE}
+    return {
+        "mr": mr,
+        "discussions": list(discussions),
+        "approvals": approvals,
+        "commit": commit,
+        "projects": projects,
+    }
+
+
+def glab_review(number, path="acme/revs", host=GITLAB_HOST, **kwargs):
+    return glab_mr(number, path, host, **{"author": "rev-a", **kwargs})
+
+
+def glab_ready(number, path=WIDGETS, host=GITLAB_HOST, **kwargs):
+    return glab_mr(number, path, host, **{"approvers": ["rev-a"], **kwargs})
+
+
 def option(cmd, *names):
     for index, part in enumerate(cmd[:-1]):
         if part in names:
@@ -370,6 +458,9 @@ class Fake:
         self.az_policies = {}
         self.az_threads = {}
         self.az_calls = []
+        self.glab_users = {}
+        self.glab_mrs = {}
+        self.glab_calls = []
         self.git_calls = []
         self.branch_state = {}
         self.branch_at = {}
@@ -421,6 +512,8 @@ class Fake:
                 return done(0, answer if isinstance(answer, str) else json.dumps(answer))
         elif cmd[0] == "az":
             return self.az(cmd, env, timeout)
+        elif cmd[0] == "glab":
+            return self.glab(cmd, env, timeout)
         elif cmd[:2] == ["sh", "-c"] and len(cmd) == 3 and cmd[2] in self.shell:
             self.shell_calls.append((cmd[2], str(cwd), timeout))
             return done(*self.shell[cmd[2]])
@@ -534,6 +627,52 @@ class Fake:
         if isinstance(answer, SimpleNamespace):
             return answer
         return done(0, answer if isinstance(answer, str) else json.dumps(answer))
+
+    def glab(self, cmd, env, timeout):
+        self.glab_calls.append((cmd, env, timeout))
+        answer = self.glab_answer(cmd) if cmd[:3] == ["glab", "api", "--hostname"] and len(cmd) == 5 else None
+        if answer is None:
+            self.unexpected.append(cmd)
+            return done(127, "", "unexpected command")
+        if isinstance(answer, SimpleNamespace):
+            return answer
+        return done(0, answer if isinstance(answer, str) else json.dumps(answer))
+
+    def glab_answer(self, cmd):
+        host = cmd[3]
+        parts = urlsplit(cmd[4].lstrip("/"))
+        path, query = unquote(parts.path), parse_qs(parts.query)
+        if path == "user":
+            login = self.glab_users.get(host)
+            if login is None:
+                return done(1, "", "glab: 401 Unauthorized")
+            return {**glab_fixture("user.json", host), "username": login}
+        project = re.fullmatch(r"projects/(\d+)", path)
+        if project:
+            for (found_host, _), lists in self.glab_mrs.items():
+                for entry in lists["mine"] + lists["others"]:
+                    if found_host == host and int(project[1]) in entry["projects"]:
+                        return entry["projects"][int(project[1])]
+            return None
+        route = re.fullmatch(
+            r"projects/(.+?)/(?:merge_requests(?:/(\d+)(?:/(discussions|approvals))?)?|repository/commits/(\w+))", path
+        )
+        lists = self.glab_mrs.get((host, route[1])) if route else None
+        if lists is None:
+            return None
+        entries = lists["mine"] + lists["others"]
+        if route[4]:
+            return next((entry["commit"] for entry in entries if entry["mr"]["sha"] == route[4]), None)
+        if route[2] is None:
+            listing = lists["mine" if "author_username" in query else "others"]
+            return [
+                {key: value for key, value in entry["mr"].items() if key not in ("head_pipeline", "pipeline")}
+                for entry in listing
+            ]
+        entry = next((entry for entry in entries if entry["mr"]["iid"] == int(route[2])), None)
+        if entry is None:
+            return None
+        return entry[route[3] or "mr"]
 
     def sha_of(self, ref):
         ref = re.sub(r"\^\{[a-z]*\}$", "", ref)
@@ -790,6 +929,35 @@ class Harness:
     def add_ledger(self, prs=(), **kwargs):
         return self.add_ado(LEDGER_ORG, LEDGER_PROJECT, LEDGER_REPO, prs, **kwargs)
 
+    def add_gitlab(
+        self,
+        name=WIDGETS,
+        host=GITLAB_HOST,
+        prs=(),
+        profile="work",
+        user=ACCOUNT,
+        review_prs=None,
+        review_only=False,
+        merge_command="",
+    ):
+        path = self.checkout(self.checkouts / name.rsplit("/", 1)[1], f"git@{host}:{name}.git")
+        self.repos.append(
+            Repo(
+                repo=name,
+                path=path,
+                profile=profile,
+                sweep=not review_only,
+                review=review_only or review_prs is not None,
+                merge_command=merge_command,
+                host="gitlab",
+                name=name,
+                gitlab_host=host,
+            )
+        )
+        self.fake.glab_users[host] = user
+        self.fake.glab_mrs[(host, name)] = {"mine": list(prs), "others": list(review_prs or [])}
+        return path
+
     def write_state(self, data):
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.state.write_text(data if isinstance(data, str) else json.dumps(data))
@@ -809,7 +977,7 @@ class Harness:
     def run(self, dry=False):
         cfg = self.config(dry_run=dry)
         with ExitStack() as stack:
-            for module in (config, github, ado, launcher, sweep):
+            for module in (config, github, ado, gitlab, launcher, sweep):
                 stack.enter_context(mock.patch.object(module, "run", self.fake.run, create=True))
             stack.enter_context(mock.patch("time.sleep"))
             stack.enter_context(mock.patch.dict(os.environ))
@@ -866,7 +1034,9 @@ class Harness:
 
     def merges(self):
         return self.commands(
-            lambda cmd: (cmd[0] in (GH, "gh") and "merge" in cmd[1:3]) or cmd[:4] == ["az", "repos", "pr", "update"]
+            lambda cmd: (
+                (cmd[0] in (GH, "gh", "glab") and "merge" in cmd[1:3]) or cmd[:4] == ["az", "repos", "pr", "update"]
+            )
         )
 
     def launches(self):

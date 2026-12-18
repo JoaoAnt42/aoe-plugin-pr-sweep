@@ -4,13 +4,16 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from harness import (
     ACCOUNT,
     AFTER,
     BEFORE,
+    FORK_PATH,
     GH,
+    GITLAB_HOST,
     HEAD_DATE,
     LEDGER_NAME,
     LEDGER_ORG_URL,
@@ -40,6 +43,11 @@ from harness import (
     comment_on,
     done,
     head_of,
+    glab_discussion,
+    glab_mr,
+    glab_ready,
+    glab_review,
+    glab_url,
     ids_of,
     inbox_session,
     ledger_url,
@@ -2591,8 +2599,22 @@ def ledger_host():
     )
 
 
-REVIEW_HOSTS = [github_host, shop_host, ledger_host]
-HOST_IDS = ["github", "azure-devops-azure-dirs", "azure-devops"]
+def gitlab_host():
+    return SimpleNamespace(
+        label="gitlab",
+        name="acme/revs",
+        repo="revs",
+        head=head_of,
+        azure=False,
+        add=lambda h, numbers, **kw: h.add_gitlab(
+            "acme/revs", review_prs=[glab_review(n) for n in numbers], review_only=True, **kw
+        ),
+        url=lambda n: glab_url("acme/revs", n),
+    )
+
+
+REVIEW_HOSTS = [github_host, shop_host, ledger_host, gitlab_host]
+HOST_IDS = ["github", "azure-devops-azure-dirs", "azure-devops", "gitlab"]
 
 
 @pytest.fixture(params=REVIEW_HOSTS, ids=HOST_IDS)
@@ -2963,9 +2985,9 @@ def test_review_state_of_closed_prs_is_pruned_only_after_a_complete_review_listi
     assert h.snapshot() == kept
 
 
-@pytest.mark.parametrize("host_name", ["github", "azure devops"])
+@pytest.mark.parametrize("host_name", ["github", "azure devops", "gitlab"])
 def test_a_dry_run_review_says_what_it_would_open_and_changes_nothing(h, host_name):
-    host = github_host() if host_name == "github" else shop_host()
+    host = {"github": github_host, "azure devops": shop_host, "gitlab": gitlab_host}[host_name]()
     host.add(h, [1, 2])
     h.write_state({"unrelated": ["x"]})
     before = h.state_text()
@@ -3564,3 +3586,153 @@ def test_the_gate_is_not_run_on_a_dry_run_without_repos_or_without_a_gate(h, cas
     assert h.run(dry=case == "dry run") == 0, h.out
     assert h.fake.gate_calls == []
     assert h.lines_with("gate") == []
+
+
+SELF_MANAGED = "git.example.org"
+
+
+def test_a_gitlab_mr_with_an_unresolved_discussion_opens_a_receive_session(h):
+    path = h.add_gitlab(
+        prs=[
+            glab_mr(7, discussions=[glab_discussion("t1", "rev-a")]),
+            glab_mr(8, draft=True, discussions=[glab_discussion("t2", "rev-a")]),
+        ]
+    )
+    assert h.run() == 0, h.out
+    url = glab_url(WIDGETS, 7)
+    assert placed(h.adds()) == [(wt(path, "feat/pr-7"), "pr-widgets-7", "work")]
+    assert h.adds()[0].kickoff == h.kickoffs / "pr-acme--widgets-7.md"
+    assert wt(path, "feat/pr-7") in h.git_commands("worktree", "add")[0]
+    text = h.fake.kickoffs["pr-widgets-7"]
+    assert f"Work through the feedback on {url} ({WIDGETS})." in text
+    assert "- t1: unresolved review thread by rev-a" in text.splitlines()
+    assert h.snapshot()[url] == ["t1"]
+    assert h.route_lines(glab_url(WIDGETS, 8)) == []
+
+
+def test_a_gitlab_ready_list_names_the_glab_merge_step_and_a_repo_merge_command_wins(h):
+    resolved = glab_discussion("r1", "rev-a", resolved=True)
+    h.add_gitlab(
+        "team/app",
+        SELF_MANAGED,
+        prs=[glab_ready(61, "team/app", SELF_MANAGED, title="Add app", discussions=[resolved])],
+    )
+    h.add_gitlab(WIDGETS, prs=[glab_ready(62)], merge_command="deploy-merge --yes {url}")
+    with_inbox(h, "s-co")
+    assert h.run() == 0, h.out
+    lines = lambda url: [line for line in h.inbox().splitlines() if url + " " in line]
+    app, widgets = glab_url("team/app", 61, SELF_MANAGED), glab_url(WIDGETS, 62)
+    assert h.route_lines(app) == [f"{app} ready"]
+    assert h.adds() == []
+    assert lines(app) == [f"- {app} Add app (team/app): run `glab mr merge 61 -R https://{SELF_MANAGED}/team/app`"]
+    assert len(lines(widgets)) == 1, h.inbox()
+    assert f"deploy-merge --yes {widgets}" in lines(widgets)[0]
+    assert "glab mr merge" not in lines(widgets)[0]
+
+
+def test_a_gitlab_fork_mr_has_normal_lines_and_fails_alone_when_it_needs_a_session(h):
+    url = lambda number: glab_url(WIDGETS, number)
+    thread = lambda number: [glab_discussion(f"t{number}", "rev-a")]
+    h.add_gitlab(
+        prs=[
+            glab_ready(1),
+            glab_ready(2, fork=FORK_PATH),
+            glab_mr(3, fork=FORK_PATH),
+            glab_mr(4, fork=FORK_PATH, discussions=thread(4)),
+            glab_mr(5, gone=True, discussions=thread(5)),
+        ]
+    )
+    with_inbox(h, "s-co")
+    h.write_state({READY_KEY: [url(99)]})
+    assert h.run() == 1, h.out
+    assert h.route_lines(url(2)) == [f"{url(2)} ready"]
+    assert h.route_lines(url(3)) == [f"{url(3)} wait: not approved (no review)"]
+    assert h.failure_lines(url(4)) == [f"{url(4)} no remote of the checkout names {FORK_PATH}"]
+    assert h.failure_lines(url(5)) == [f"{url(5)} its head repo is gone"]
+    assert h.adds() == []
+    assert h.git_commands("fetch") == []
+    assert h.git_commands("worktree", "add") == []
+    assert url(99) not in h.inbox()
+    for number in (1, 2):
+        merge = f"run `glab mr merge {number} -R https://{GITLAB_HOST}/{WIDGETS}`"
+        assert f"- {url(number)} Rename widget ({WIDGETS}): {merge}" in h.inbox().splitlines()
+    assert h.snapshot()[READY_KEY] == sorted([url(1), url(2)])
+    assert url(4) not in h.snapshot()
+    assert url(5) not in h.snapshot()
+
+
+GITLAB_REVIEW_SKIPPED = {
+    1: (dict(draft=True), "draft"),
+    2: (dict(author="ci-bot"), "bot"),
+    3: (dict(approvers=[ACCOUNT]), "approved by me"),
+    4: (dict(fork="stranger/revs"), "fork with no remote"),
+    5: (dict(discussions=[glab_discussion("d5", ACCOUNT, ACCOUNT)]), "waiting on the author"),
+}
+GITLAB_REVIEW_OFFERED = {
+    10: dict(),
+    11: dict(approvers=["rev-a"]),
+    12: dict(discussions=[glab_discussion("d12", ACCOUNT, "rev-a")]),
+    13: dict(discussions=[glab_discussion("d13", "rev-b")]),
+}
+
+
+@pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
+def test_gitlab_review_mrs_that_are_skipped_say_why_and_the_rest_are_batched_one_session_per_repo(h, dry):
+    url = lambda number, path="acme/revs", host=GITLAB_HOST: glab_url(path, number, host)
+    h.add_gitlab(
+        "acme/revs",
+        review_only=True,
+        review_prs=[glab_review(n, **kwargs) for n, (kwargs, _) in GITLAB_REVIEW_SKIPPED.items()]
+        + [glab_review(n, **kwargs) for n, kwargs in GITLAB_REVIEW_OFFERED.items()],
+    )
+    h.add_gitlab(
+        "team/more",
+        SELF_MANAGED,
+        review_only=True,
+        review_prs=[glab_review(n, "team/more", SELF_MANAGED) for n in (1, 2)],
+    )
+    assert h.run(dry=dry) == 0, h.out
+    listings = h.commands(lambda cmd: cmd[0] == "glab" and "merge_requests?" in cmd[-1])
+    assert sorted(cmd[3] for cmd in listings) == sorted([GITLAB_HOST, SELF_MANAGED])
+    for cmd in listings:
+        assert parse_qs(urlsplit(cmd[-1]).query)["not[author_username]"] == [ACCOUNT]
+    for number, (_, why) in GITLAB_REVIEW_SKIPPED.items():
+        assert h.route_lines(url(number)) == [f"{url(number)} skip: {why}"], number
+    if dry:
+        assert len(h.lines_with("would")) == 2, h.out
+        assert h.all_launches() == []
+        assert not h.state.exists()
+        return
+    assert titles(h.adds()) == ["review-revs", "review-more"]
+    kickoff = h.fake.kickoffs["review-revs"]
+    keys = h.snapshot() or {}
+    assert urls_in(kickoff) == [f"Review {url(n)} in acme/revs." for n in GITLAB_REVIEW_OFFERED]
+    assert urls_in(h.fake.kickoffs["review-more"]) == [
+        f"Review {url(n, 'team/more', SELF_MANAGED)} in team/more." for n in (1, 2)
+    ]
+    for number in GITLAB_REVIEW_SKIPPED:
+        assert re.search(re.escape(url(number)) + r"(?!\d)", kickoff) is None, number
+        assert f"review:{url(number)}" not in keys
+    assert f"review-held:{url(5)}" in keys
+
+
+def test_gitlab_state_of_mrs_that_stop_being_listed_is_pruned_and_other_hosts_and_repos_are_kept(h):
+    url = lambda number, path=WIDGETS, host=GITLAB_HOST: glab_url(path, number, host)
+    kept = {
+        url(101): ["old"],
+        url(102): ["draft"],
+        f"review:{url(201)}": [OLD_HEAD],
+        f"review-wait:{url(201)}": [OLD_HEAD],
+        url(999, host=SELF_MANAGED): ["other host"],
+        url(7, "acme/widgets-extra"): ["other repo"],
+        pr_url(WIDGETS, 4): ["github"],
+    }
+    gone = {
+        url(999): ["gone"],
+        f"review:{url(998)}": [OLD_HEAD],
+        f"review-wait:{url(998)}": [OLD_HEAD],
+    }
+    h.add_gitlab(prs=[glab_mr(101), glab_mr(102, draft=True)], review_prs=[glab_review(201, WIDGETS, draft=True)])
+    h.write_state({**kept, **gone})
+    assert h.run() == 0, h.out
+    assert h.snapshot() == kept
