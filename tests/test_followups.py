@@ -84,6 +84,13 @@ def test_an_open_source_runs_once_in_its_path_and_every_valid_new_item_is_sent(h
     assert h.sent_state() == {"aws:1": [f"Now{NUL}{CHECK}"], "aws:2": [f"Now{NUL}read the log"]}
 
 
+def test_a_follow_up_session_keeps_the_execute_prompt(h):
+    h.add_source("aws", [item("1")])
+    assert h.run_followups() == 0, h.out
+    [launch] = h.fake.launch_log
+    assert launch.prompt == f"Read {launch.kickoff} and execute it. Follow its instructions exactly. Start now."
+
+
 def test_a_blank_gate_counts_as_open_and_runs_no_sh(h):
     h.add_source("empty-gate", [item("1")], profile="work", gate="")
     h.add_source("blank-gate", [item("2")], profile="home", gate=" \n\t ")

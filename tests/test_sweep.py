@@ -42,6 +42,7 @@ from harness import (
     comment,
     comment_on,
     done,
+    flat,
     head_of,
     glab_discussion,
     glab_mr,
@@ -90,6 +91,26 @@ def placed(launches):
 
 def with_inbox(h, sid="s-inbox", profile="default", title="pr-sweep"):
     h.fake.sessions["inbox"] = [inbox_session(sid, profile, title)]
+
+
+def ref(title, sid, profile):
+    return f"{title} ({sid[:8]}, profile {profile})"
+
+
+def opened_ref(title, profile):
+    return ref(title, "new-" + title, profile)
+
+
+def message_blocks(text):
+    return [block.splitlines() for block in text.split("\n\n")]
+
+
+def block_after(text, heading):
+    return next((block[1:] for block in message_blocks(text) if block[0] == heading), None)
+
+
+HANDLED = "Handled by a session, in this run:"
+NEEDS = "Needs you:"
 
 
 def pr_session(h, sid, number, checkout="widgets", branch=None, **kwargs):
@@ -499,6 +520,127 @@ def test_a_receive_line_is_saved_with_the_pr_ids_before_the_inbox_is_messaged(h)
     assert at_send[pr_url(WIDGETS, 1)] == ["t1"]
     assert "unresolved review thread" in " ".join(at_send["lines:work"])
     assert h.snapshot() == {pr_url(WIDGETS, 1): ["t1"]}
+
+
+@pytest.mark.parametrize("title", ["pr-widgets-1", "fix-thing"], ids=["its own title", "a title the user gave"])
+def test_a_receive_line_names_the_live_session_it_was_sent_to_by_that_sessions_own_title(h, title):
+    path = h.add_repo(prs=[asks(1)])
+    h.fake.sessions["work"] = [session("s-live-session", title, path=wt(path, "feat/pr-1"))]
+    with_inbox(h)
+    assert h.run() == 0, h.out
+    assert [send[4] for send in h.sends()] == ["s-live-session"]
+    line = f"{pr_url(WIDGETS, 1)}: sent to {ref(title, 's-live-session', 'work')}: unresolved review thread by rev-a"
+    assert h.fake.state_at_launch[-1]["lines:work"] == [line]
+    assert f"- {line}" in h.inbox().splitlines()
+
+
+def test_a_receive_line_names_the_session_the_run_opened_with_the_id_read_back_after_the_add(h):
+    h.add_repo(prs=[asks(1)])
+    assert h.run() == 0, h.out
+    line = f"{pr_url(WIDGETS, 1)}: opened {opened_ref('pr-widgets-1', 'work')}: unresolved review thread by rev-a"
+    assert h.fake.state_at_launch[-1]["lines:work"] == [line]
+    assert f"- {line}" in h.inbox().splitlines()
+
+
+@pytest.mark.parametrize("kind", ["receive", "review"])
+@pytest.mark.parametrize(
+    "after_add", [(0, "[]", ""), (1, "", "aoe-boom")], ids=["session not listed", "aoe list fails"]
+)
+def test_a_line_drops_the_session_id_and_the_launch_stays_unconfirmed_when_the_new_session_cannot_be_read_back(
+    h, kind, after_add
+):
+    if kind == "receive":
+        h.add_repo(prs=[asks(1)])
+        title, link, tail, key, ids = (
+            "pr-widgets-1",
+            pr_url(WIDGETS, 1),
+            ": unresolved review thread by rev-a",
+            None,
+            ["t1"],
+        )
+    else:
+        h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
+        link = pr_url("acme/revs", 1)
+        title, tail, key, ids = "review-revs", "", f"review:{link}", [head_of(1)]
+    h.fake.list_script = [(0, "[]", ""), (0, "[]", ""), after_add]
+    assert h.run() == 0, h.out
+    line = f"{link}: opened {title} (profile work){tail}"
+    assert h.fake.state_at_launch[-1]["lines:work"] == [line]
+    assert f"- {line}" in h.inbox().splitlines()
+    assert h.lines_with("kickoff not confirmed") == [f"kickoff not confirmed in {title}"]
+    assert h.fake.captures == []
+    assert h.snapshot()[key or link] == ids
+
+
+def test_the_inbox_message_puts_queued_lines_under_handled_and_capped_red_ci_under_needs_you(h):
+    h.add_repo(prs=[pr_node(41, rollup="FAILURE"), ready_pr(2)])
+    with_inbox(h, "s-co")
+    old = "https://example.invalid/pull/9: kept line"
+    red = f"{pr_url(WIDGETS, 41)}: red CI after 3 rounds, needs you"
+    h.write_state({"lines:work": [old], pr_url(WIDGETS, 41): ["c-old", *("ci:" + f"a{n}" * 20 for n in (1, 2, 3))]})
+    assert h.run() == 0, h.out
+    text = h.inbox()
+    assert block_after(text, HANDLED) == [f"- {old}"]
+    assert block_after(text, NEEDS) == [f"- {red}"]
+    assert "Sent to receive or review" not in text
+    merge = f"run `gh pr merge {pr_url(WIDGETS, 2)}` with the merge method the repo allows"
+    assert f"- {pr_url(WIDGETS, 2)} Rename widget ({WIDGETS}): {merge}" in text.splitlines()
+    assert sweep.READY_HEADER in text
+
+
+@pytest.mark.parametrize("which", ["handled", "needs"])
+def test_a_section_with_no_lines_is_left_out_of_the_inbox_message(h, which):
+    with_inbox(h, "s-co")
+    if which == "handled":
+        h.add_repo(prs=[])
+        h.write_state({"lines:work": ["https://example.invalid/pull/9: kept line"]})
+        shown, left_out = HANDLED, NEEDS
+    else:
+        h.add_repo(prs=[pr_node(41, rollup="FAILURE")])
+        h.write_state({pr_url(WIDGETS, 41): ["c-old", *("ci:" + f"a{n}" * 20 for n in (1, 2, 3))]})
+        shown, left_out = NEEDS, HANDLED
+    assert h.run() == 0, h.out
+    assert block_after(h.inbox(), shown)
+    assert block_after(h.inbox(), left_out) is None
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["new inbox", "live inbox"])
+@pytest.mark.parametrize("mode", ["overall", "per_profile"])
+def test_every_inbox_message_starts_with_the_inbox_header(h, mode, live):
+    h.inbox_mode = mode
+    h.add_repo(prs=[asks(1), ready_pr(2)])
+    if mode == "overall":
+        title, profile, scope, owner = "pr-sweep", "default", "", None
+    else:
+        title, profile, scope, owner = "pr-sweep-work", "work", " for profile work", "work"
+    if live:
+        with_inbox(h, "s-co", profile, title)
+    assert h.run() == 0, h.out
+    assert h.inbox_deliveries(title) == 1
+    assert h.inbox(owner).startswith(sweep.INBOX.format(scope=scope))
+
+
+def test_the_inbox_header_names_both_sections_the_attach_command_and_the_receive_rule(h):
+    h.add_repo(prs=[asks(1)])
+    assert h.run() == 0, h.out
+    header = sweep.INBOX.format(scope="")
+    assert h.inbox().startswith(header)
+    for token in ("Handled by a session", "Needs you", "aoe session attach -p", "receive"):
+        assert token in flat(header)
+
+
+def test_only_a_newly_launched_inbox_session_gets_the_inbox_prompt(h):
+    h.add_repo(prs=[asks(1)])
+    h.add_repo("acme/revs", profile="rev", review_only=True, review_prs=[review_node(1)])
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["pr-widgets-1", "review-revs"]
+    for launch in h.adds():
+        assert launch.prompt == f"Read {launch.kickoff} and execute it. Follow its instructions exactly. Start now."
+    [inbox] = h.inbox_adds()
+    assert inbox.prompt == (
+        f"Read {inbox.kickoff} (the pr-sweep inbox): tell the user what it says, and act only when they ask."
+    )
+    assert pr_url(WIDGETS, 1) in h.inbox()
 
 
 def test_kept_lines_go_out_once_when_the_ready_list_changes_in_the_same_run(h):
@@ -2272,7 +2414,9 @@ def test_lines_that_could_not_be_delivered_stay_queued_for_the_next_run(h):
     h.fake.fail_ids = {"s-inbox"}
     assert h.run() == 1, h.out
     assert [send[4] for send in h.sends()] == ["s-1"]
-    assert h.snapshot()["lines:work"] == [f"{pr_url(WIDGETS, 1)}: unresolved review thread by rev-a"]
+    assert h.snapshot()["lines:work"] == [
+        f"{pr_url(WIDGETS, 1)}: sent to {ref('pr-widgets-1', 's-1', 'work')}: unresolved review thread by rev-a"
+    ]
     h.fake.send_rc = 0
     h.fake.search[WIDGETS] = search_answer([asks(1), ready_pr(2)])
     assert h.run() == 0, h.out
@@ -2654,11 +2798,12 @@ def test_a_repo_with_due_prs_gets_one_session_at_its_checkout_listing_each_in_or
         assert state[f"review:{url(number)}"] == [host.head(number)]
     assert [key for key in state if key.startswith("review-wait:")] == []
     sent = h.inbox()
+    opened = opened_ref(title, "rev")
     for number in (1, 2, 3):
-        assert f"- {url(number)}: opened a review session" in sent.splitlines()
+        assert f"- {url(number)}: opened {opened}" in sent.splitlines()
     assert url(4) not in sent
     at_inbox = h.fake.state_at_launch[-1]
-    assert at_inbox["lines:rev"] == [f"{url(number)}: opened a review session" for number in (1, 2, 3)]
+    assert at_inbox["lines:rev"] == [f"{url(number)}: opened {opened}" for number in (1, 2, 3)]
     assert at_inbox[f"review:{url(1)}"] == [host.head(1)]
     assert f"review-wait:{url(3)}" not in at_inbox
 
@@ -2733,8 +2878,9 @@ def test_a_live_review_session_holds_the_batch_and_each_new_head_is_noted_once(h
     url = github.url
     h.fake.sessions["work"] = [session("s-rev", "review-revs", path=path)]
     h.write_state({f"review:{url(2)}": [OLD_HEAD], f"review:{url(3)}": [head_of(3)]})
-    waits = lambda number: f"- {url(number)}: waits for the live review session of {github.name}"
-    changed = lambda number: f"- {url(number)}: changed since its review session opened"
+    live = ref("review-revs", "s-rev", "work")
+    waits = lambda number: f"- {url(number)}: waits for {live}"
+    changed = lambda number: f"- {url(number)}: changed since {live} opened"
     inbox = lambda line: h.inbox().splitlines().count(line)
     before = h.state_text()
     assert h.run(dry=True) == 0, h.out
@@ -2770,7 +2916,7 @@ def test_a_live_review_session_holds_the_batch_and_each_new_head_is_noted_once(h
     assert state[f"review:{url(2)}"] == ["ef" * 20]
     assert [key for key in state if key.startswith("review-wait:")] == []
     for number in (1, 2):
-        assert f"- {url(number)}: opened a review session" in h.inbox().splitlines()
+        assert f"- {url(number)}: opened {opened_ref('review-revs', 'work')}" in h.inbox().splitlines()
 
 
 def test_an_ado_repo_is_held_by_a_live_review_session_the_same_way(h):
@@ -2824,7 +2970,7 @@ def test_a_github_pr_is_batched_again_only_when_its_head_moved_past_the_offered_
     if offered:
         assert titles(h.adds()) == ["review-revs"]
         assert h.snapshot()[f"review:{url}"] == [head_of(1)]
-        assert f"- {url}: opened a review session" in h.inbox().splitlines()
+        assert f"- {url}: opened {opened_ref('review-revs', 'work')}" in h.inbox().splitlines()
     else:
         assert h.commands(lambda cmd: "repo:acme/revs is:pr is:open -author:" in " ".join(cmd))
         assert h.all_launches() == []
@@ -2901,7 +3047,7 @@ def test_a_repo_batch_is_one_launch_after_the_receive_launches_and_a_capped_repo
     assert "acme/more" not in json.dumps(h.snapshot())
     sent = h.inbox()
     for number in (1, 2):
-        assert f"- {url(number)}: opened a review session" in sent.splitlines()
+        assert f"- {url(number)}: opened {opened_ref('review-revs', 'reviews')}" in sent.splitlines()
         assert url(number, "acme/more") not in sent
     assert h.run() == 0, h.out
     assert titles(h.adds())[3:] == ["review-more"]
@@ -2929,17 +3075,16 @@ def test_a_failed_launch_saves_nothing_for_the_batch_and_is_retried_or_waits_on_
         assert titles(h.adds()) == [f"review-{two_hosts.repo}"] * 2
         for number in (1, 2):
             assert h.snapshot()[f"review:{two_hosts.url(number)}"] == [two_hosts.head(number)]
-            assert f"- {two_hosts.url(number)}: opened a review session" in h.inbox().splitlines()
+            opened = opened_ref(f"review-{two_hosts.repo}", "work")
+            assert f"- {two_hosts.url(number)}: opened {opened}" in h.inbox().splitlines()
     else:
         h.fake.sessions["work"] = [session("s-rev", f"review-{two_hosts.repo}", path=path)]
         assert h.run() == 0, h.out
         assert len(h.adds()) == 1
         for number in (1, 2):
             assert h.snapshot()[f"review-wait:{two_hosts.url(number)}"] == [two_hosts.head(number)]
-            assert (
-                f"- {two_hosts.url(number)}: waits for the live review session of {two_hosts.name}"
-                in h.inbox().splitlines()
-            )
+            waiting = ref(f"review-{two_hosts.repo}", "s-rev", "work")
+            assert f"- {two_hosts.url(number)}: waits for {waiting}" in h.inbox().splitlines()
 
 
 @pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
@@ -3063,8 +3208,8 @@ def test_an_azure_devops_pr_the_author_answered_waits_for_the_live_review_sessio
     assert h.adds() == []
     assert h.snapshot()[f"review-wait:{url}"] == [ado_sha(1)]
     assert f"review:{url}" not in h.snapshot()
-    assert "changed since its review session opened" not in h.out
-    assert "changed since its review session opened" not in h.inbox()
+    assert "changed since" not in h.out
+    assert "changed since" not in h.inbox()
 
 
 def test_azure_devops_prs_skipped_before_the_threads_are_read_get_no_threads_call_and_no_held_key(h):
