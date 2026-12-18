@@ -1,7 +1,3 @@
 # Changelog
 
-All notable changes to PR Sweep will be documented in this file.
-
-The format follows [Conventional Commits](https://www.conventionalcommits.org/).
-
-## [Unreleased]
+Releases up to 0.6.0 are described in [GitHub Releases](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/releases).
