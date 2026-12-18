@@ -564,6 +564,8 @@ def test_a_line_drops_the_session_id_and_the_launch_stays_unconfirmed_when_the_n
         title, tail, key, ids = "review-revs", "", f"review:{link}", [head_of(1)]
     with_inbox(h)
     h.fake.list_script = [(0, "[]", ""), (0, "[]", ""), after_add]
+    if kind == "receive":
+        h.fake.list_script.insert(0, (0, "[]", ""))
     assert h.run() == 0, h.out
     line = f"{link}: opened {title} (profile work){tail}"
     assert h.fake.state_at_launch[-1]["lines:work"] == [line]
@@ -3622,6 +3624,8 @@ def test_a_busy_check_that_fails_opens_nothing_and_fails_only_that_pr_or_repo(h,
         failed = "acme/revs aoe-boom"
         reached = f"{pr_url('acme/revs', 1)} review: open a session"
     h.fake.list_script = [(0, "[]", ""), (1, "", "aoe-boom")]
+    if kind == "receive":
+        h.fake.list_script[:0] = [(0, "[]", "")] * 2
     assert h.run() == 1, h.out
     assert h.lines_with(reached)
     assert h.lines_with("aoe-boom") == [failed]
@@ -3983,7 +3987,8 @@ def test_a_stalled_session_is_sent_once_per_reason_and_its_record_goes_when_it_r
         assert h.run() == 0, h.out
         assert h.inbox_deliveries() == delivered
         assert h.snapshot().get(STALL_KEY) == record
-        assert (stalled_line(STALL_REASON[status]) in h.lines) == (status != "running")
+        shown = [line for line in h.lines if line.startswith("stalled ")]
+        assert shown == ([] if status == "running" else [stalled_line(STALL_REASON[status])])
 
 
 def test_stalled_records_of_sessions_no_longer_stalled_or_of_unconfigured_profiles_are_dropped(h):
@@ -4067,3 +4072,24 @@ def test_a_pr_whose_session_is_stalled_is_held_without_recording_until_the_sessi
     assert h.run() == 0, h.out
     assert titles(h.adds()) == ["pr-widgets-41"]
     assert url in h.snapshot()
+
+
+@pytest.mark.parametrize("review_due", [True, False], ids=["review due", "nothing due"])
+def test_a_review_only_profile_is_checked_for_stalls_only_when_a_due_review_waits_on_its_session(h, review_due):
+    path = h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1)])
+    h.fake.sessions["work"] = [session(STALL_ID, "review-revs", path=path)]
+    h.fake.statuses[STALL_ID] = "error"
+    with_inbox(h, "s-co")
+    if not review_due:
+        h.write_state({f"review:{pr_url('acme/revs', 1)}": [head_of(1)]})
+    assert h.run() == 0, h.out
+    stalled = [line for line in h.lines if line.startswith("stalled ")]
+    if not review_due:
+        assert h.commands(lambda cmd: cmd[:2] == ["aoe", "list"] or cmd[:3] == ["aoe", "session", "show"]) == []
+        assert stalled == []
+        return
+    line = f"{ref('review-revs', STALL_ID, 'work')}: the agent exited"
+    tail = "It still blocks new sessions in profile work; archive it to free the profile."
+    assert block_after(h.inbox(), NEEDS) == [f"- {line}. {tail}"]
+    assert stalled == [f"stalled {line}"]
+    assert h.snapshot()[STALL_KEY] == ["the agent exited"]
