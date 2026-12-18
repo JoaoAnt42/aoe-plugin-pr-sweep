@@ -1,6 +1,7 @@
 import json
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -71,6 +72,19 @@ def _stamp(item: FollowUp) -> str:
     return f"{item.when}\u0000{item.what}"
 
 
+def _sent_at(recorded: list[str]) -> datetime | None:
+    try:
+        sent = datetime.fromisoformat(recorded[0])
+    except (IndexError, ValueError):
+        return None
+    return sent if sent.tzinfo else sent.replace(tzinfo=UTC)
+
+
+def _resent_line(sent: datetime | None) -> str:
+    when = f"delivered {sent.date().isoformat()}" if sent else "delivered at an unknown time"
+    return f"re-sent: {when}, still open"
+
+
 def _section(item: FollowUp) -> str:
     fields = [("when", item.when), ("what", item.what), ("context", item.context)]
     shown = [f"{label}: {value}" for label, value in fields if value]
@@ -101,11 +115,23 @@ class _Run:
         self.lines.append(line)
         self.failures += 1
 
+    def due(self, source: Source, items: list[FollowUp]) -> list[FollowUp]:
+        window = timedelta(days=self.cfg.followup_resend_days)
+        now = datetime.now(UTC)
+        found: list[FollowUp] = []
+        for item in items:
+            key = f"{source.name}:{item.id}"
+            if _stamp(item) not in self.state.get(key, []):
+                found.append(item)
+                continue
+            sent = _sent_at(self.state.get(f"{key}@sent", []))
+            if sent is None or now - sent >= window:
+                line = _resent_line(sent)
+                found.append(item._replace(context=f"{item.context}\n{line}" if item.context else line))
+        return found
+
     def collect(self, source: Source) -> None:
         closed = gate_closed(source)
-        if closed is not None:
-            self.lines.append(f"{source.name}: gate closed ({closed})")
-            return
         result = run(["sh", "-c", source.source], timeout=SOURCE_SECONDS, cwd=source.path)
         if result.returncode:
             self.fail(f"{source.name}: {reason(result)}")
@@ -118,8 +144,11 @@ class _Run:
             self.fail(f"{source.name}: {error}")
             return
         self.lines.extend(skipped)
-        new = [item for item in items if _stamp(item) not in self.state.get(f"{source.name}:{item.id}", [])]
-        if new:
+        new = self.due(source, items)
+        if closed is not None:
+            held = f"{len(new)} due, held" if new else "nothing due"
+            self.lines.append(f"{source.name}: {held} (gate closed: {closed})")
+        elif new:
             self.fresh.setdefault(source.profile, []).extend((source, item) for item in new)
         elif items:
             self.lines.append(f"{source.name}: nothing new")
@@ -139,9 +168,13 @@ class _Run:
         except Failed as error:
             self.fail(f"{title} {error}")
             return True
+        sent = datetime.now(UTC).isoformat()
         for source, item in found:
             key = f"{source.name}:{item.id}"
-            self.state[key] = [*self.state.get(key, []), _stamp(item)]
+            stamps = self.state.get(key, [])
+            if _stamp(item) not in stamps:
+                self.state[key] = [*stamps, _stamp(item)]
+            self.state[f"{key}@sent"] = [sent]
         if not confirmed:
             self.lines.append(f"{title} kickoff not confirmed")
         try:
