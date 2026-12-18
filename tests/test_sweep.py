@@ -3661,6 +3661,51 @@ def test_a_gitlab_fork_mr_has_normal_lines_and_fails_alone_when_it_needs_a_sessi
     assert url(5) not in h.snapshot()
 
 
+def test_a_gitlab_failed_pipeline_a_conflict_and_requested_changes_each_open_a_receive_session(h):
+    url = lambda number: glab_url(WIDGETS, number)
+    h.add_gitlab(
+        prs=[
+            glab_mr(21, pipeline="failed"),
+            glab_mr(22, status="conflict"),
+            glab_ready(23, status="requested_changes"),
+        ]
+    )
+    assert h.run(dry=True) == 0, h.out
+    assert h.route_lines(url(21)) == [f"{url(21)} receive: checks failure on {head_of(21)[:7]}"]
+    assert h.route_lines(url(22)) == [f"{url(22)} receive: merge conflict on {head_of(22)[:7]}"]
+    assert h.route_lines(url(23)) == [f"{url(23)} receive: changes requested"]
+
+
+def test_the_glab_user_is_asked_once_per_host_across_repos(h):
+    url = lambda number, path, host: glab_url(path, number, host)
+    h.add_gitlab(WIDGETS, prs=[glab_mr(31)])
+    h.add_gitlab("acme/gadgets", prs=[glab_mr(32, "acme/gadgets")])
+    h.add_gitlab("team/app", SELF_MANAGED, prs=[glab_mr(33, "team/app", SELF_MANAGED)])
+    assert h.run() == 0, h.out
+    asked = [cmd[3] for cmd, _, _ in h.fake.glab_calls if cmd[4] == "user"]
+    assert sorted(asked) == sorted([GITLAB_HOST, SELF_MANAGED])
+    for found in (
+        url(31, WIDGETS, GITLAB_HOST),
+        url(32, "acme/gadgets", GITLAB_HOST),
+        url(33, "team/app", SELF_MANAGED),
+    ):
+        assert h.route_lines(found) == [f"{found} wait: not approved (no review)"]
+
+
+def test_a_host_without_a_glab_login_fails_its_repo_and_the_other_hosts_still_list(h):
+    h.add_gitlab(WIDGETS, prs=[glab_mr(31)])
+    h.add_gitlab("team/app", SELF_MANAGED, prs=[glab_mr(33, "team/app", SELF_MANAGED)])
+    del h.fake.glab_users[SELF_MANAGED]
+    assert h.run() == 1, h.out
+    [failure] = h.lines_with("no glab user for")
+    assert failure.startswith(f"team/app: no glab user for {SELF_MANAGED}: ")
+    assert "401" in failure
+    found = glab_url(WIDGETS, 31)
+    assert h.route_lines(found) == [f"{found} wait: not approved (no review)"]
+    listings = h.commands(lambda cmd: cmd[0] == "glab" and "merge_requests?" in cmd[-1])
+    assert [cmd[3] for cmd in listings] == [GITLAB_HOST]
+
+
 GITLAB_REVIEW_SKIPPED = {
     1: (dict(draft=True), "draft"),
     2: (dict(author="ci-bot"), "bot"),

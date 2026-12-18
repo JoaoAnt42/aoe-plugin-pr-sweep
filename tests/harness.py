@@ -672,6 +672,11 @@ class Fake:
         entry = next((entry for entry in entries if entry["mr"]["iid"] == int(route[2])), None)
         if entry is None:
             return None
+        if route[3] == "discussions":
+            if query.get("per_page") != ["100"] or len(query.get("page", [])) != 1 or not query["page"][0].isdigit():
+                return None
+            page = int(query["page"][0])
+            return entry["discussions"][(page - 1) * 100 : page * 100]
         return entry[route[3] or "mr"]
 
     def sha_of(self, ref):

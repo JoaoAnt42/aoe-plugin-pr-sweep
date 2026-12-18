@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import re
 import subprocess
 from datetime import UTC, datetime
@@ -19,6 +20,8 @@ HOST = "gitlab.com"
 PATH = "me-dev/pr-sweep-fixtures"
 USER = "me-dev"
 REV_A = "rev-a"
+PAGE_SIZE = 100
+TOKEN_VARS = ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN")
 NOT_JSON = "<html>sign in</html>"
 ERROR_BODY = {"message": "500 Internal Server Error"}
 MR_ROUTE = re.compile(r"projects/.+/merge_requests(?:/(\d+)(?:/(discussions|approvals))?)?")
@@ -46,6 +49,7 @@ def load(name, base):
 class FakeGlab:
     def __init__(self, repo):
         self.calls = []
+        self.envs = []
         base = f"https://{repo.gitlab_host}/{repo.name}"
         self.answers = {
             ("user",): load("user.json", base),
@@ -76,9 +80,14 @@ class FakeGlab:
 
     def __call__(self, cmd, env=None, cwd=None, timeout=60):
         self.calls.append(list(cmd))
+        self.envs.append(env)
         key = self.route(cmd[-1])
         if key in self.answers:
             answer = self.answers[key]
+            if key[0] == "discussions" and isinstance(answer, list):
+                answer = self.page_of(cmd[-1], answer)
+                if answer is None:
+                    return subprocess.CompletedProcess(cmd, 1, "", f"unexpected endpoint {cmd[-1]}")
         elif key[0] == "commit":
             answer = self.commit
         elif key[0] == "project":
@@ -89,8 +98,27 @@ class FakeGlab:
             return answer
         return subprocess.CompletedProcess(cmd, 0, answer if isinstance(answer, str) else json.dumps(answer), "")
 
+    @staticmethod
+    def page_of(endpoint, answer):
+        query = parse_qs(urlsplit(endpoint).query)
+        if (
+            query.get("per_page") != [str(PAGE_SIZE)]
+            or len(query.get("page", [])) != 1
+            or not query["page"][0].isdigit()
+        ):
+            return None
+        page = int(query["page"][0])
+        return answer[(page - 1) * PAGE_SIZE : page * PAGE_SIZE]
+
     def endpoints(self):
         return [cmd[-1] for cmd in self.calls]
+
+    def discussion_pages(self, number):
+        return [
+            parse_qs(urlsplit(endpoint).query).get("page", ["missing"])[0]
+            for endpoint in self.endpoints()
+            if self.route(endpoint) == ("discussions", number)
+        ]
 
     def query(self, listing):
         [endpoint] = [e for e in self.endpoints() if self.route(e) == ("list", listing)]
@@ -524,17 +552,168 @@ def test_a_hundred_open_merge_requests_fail_the_repo(glab, repo):
         others(repo)
 
 
-def test_a_hundred_discussions_fail_that_merge_request(glab, repo):
+def resolved_discussions(count, start=0):
+    return [{**discussion_by([note_by(REV_A, resolved=True)]), "id": f"{n:040d}"} for n in range(start, start + count)]
+
+
+def discussions_endpoint(number, page):
+    return f"projects/{quote(PATH, safe='')}/merge_requests/{number}/discussions?per_page={PAGE_SIZE}&page={page}"
+
+
+@pytest.mark.parametrize(
+    ("count", "pages"),
+    [
+        (5, ["1"]),
+        (99, ["1"]),
+        (100, ["1", "2"]),
+        (101, ["1", "2"]),
+        (250, ["1", "2", "3"]),
+        (950, [str(n) for n in range(1, 11)]),
+    ],
+    ids=["a short page", "99", "one full page", "101", "250", "950"],
+)
+def test_discussions_are_read_page_by_page_until_a_page_is_short(glab, repo, count, pages):
+    glab.keep(1)
+    glab.answers[("discussions", 1)] = resolved_discussions(count)
+
+    pr = only(mine(repo))
+
+    assert pr.threads == []
+    assert glab.discussion_pages(1) == pages
+    asked = [e for e in glab.endpoints() if glab.route(e) == ("discussions", 1)]
+    assert asked == [discussions_endpoint(1, page) for page in pages]
+
+
+def test_a_blocking_discussion_on_the_second_page_still_gives_a_thread(glab, repo):
+    glab.keep(1)
+    blocking = {**discussion_by([note_by(REV_A)]), "id": "b" * 40}
+    glab.answers[("discussions", 1)] = [*resolved_discussions(PAGE_SIZE), blocking]
+
+    pr = only(mine(repo))
+
+    assert pr.threads == [Thread("b" * 40, REV_A, True, "b" * 40)]
+    assert glab.discussion_pages(1) == ["1", "2"]
+
+
+def test_more_than_a_thousand_discussions_fail_only_that_merge_request(glab, repo):
     glab.keep(1, 2)
-    template = glab.answers[("discussions", 1)][1]
-    glab.answers[("discussions", 1)] = [{**template, "id": f"{n:040d}"} for n in range(100)]
+    glab.answers[("discussions", 1)] = resolved_discussions(10 * PAGE_SIZE)
 
     prs, failures, _ = mine(repo)
 
     assert [pr.number for pr in prs] == [2]
     assert len(failures) == 1
     assert failures[0].startswith(f"{mr_url(1)}: ")
-    assert "100 or more" in failures[0]
+    assert "more than 1000 discussions" in failures[0]
+    assert glab.discussion_pages(1) == [str(n) for n in range(1, 11)]
+
+
+def test_a_review_blocked_on_the_second_page_of_discussions_is_held(glab, repo):
+    glab.hand_over()
+    glab.keep(1, listing="others")
+    mine_open = {**discussion_by([note_by(USER)]), "id": "m" * 40}
+    glab.answers[("discussions", 1)] = [*resolved_discussions(PAGE_SIZE), mine_open]
+
+    [review], failures = others(repo)
+
+    assert failures == []
+    assert (review.skip, review.held) == ("waiting on the author", True)
+    assert glab.discussion_pages(1) == ["1", "2"]
+
+
+def test_a_review_with_more_than_a_thousand_discussions_fails_only_that_one(glab, repo):
+    glab.hand_over()
+    glab.keep(1, 3, listing="others")
+    glab.answers[("discussions", 1)] = resolved_discussions(10 * PAGE_SIZE)
+
+    reviews, failures = others(repo)
+
+    assert [review.url for review in reviews] == [mr_url(3)]
+    assert len(failures) == 1
+    assert failures[0].startswith(f"{mr_url(1)}: ")
+    assert "more than 1000 discussions" in failures[0]
+
+
+MERGE_REF_SHA = "e" * 40
+
+
+def merged_results_pipeline(glab, ref, status="failed", sha=MERGE_REF_SHA):
+    single = glab.answers[("mr", 5)]
+    pipeline = copy.deepcopy(glab.answers[("mr", 1)]["head_pipeline"])
+    pipeline.update(status=status, sha=sha, ref=ref)
+    single["head_pipeline"] = pipeline
+    return single
+
+
+def commit_endpoints(glab, sha):
+    return [e for e in glab.endpoints() if glab.route(e) == ("commit", sha)]
+
+
+@pytest.mark.parametrize(
+    ("suffix", "status", "rollup"),
+    [("merge", "failed", "FAILURE"), ("merge", "success", "SUCCESS"), ("train", "running", "PENDING")],
+    ids=["merged results failed", "merged results passed", "merge train running"],
+)
+def test_a_merged_results_pipeline_counts_when_its_commit_has_the_head_as_a_parent(glab, repo, suffix, status, rollup):
+    glab.keep(5)
+    single = merged_results_pipeline(glab, f"refs/merge-requests/5/{suffix}", status)
+    glab.answers[("commit", MERGE_REF_SHA)] = {"id": MERGE_REF_SHA, "parent_ids": ["f" * 40, single["sha"]]}
+
+    pr = only(mine(repo))
+
+    assert pr.rollup == rollup
+    assert commit_endpoints(glab, MERGE_REF_SHA) == [
+        f"projects/{quote(PATH, safe='')}/repository/commits/{MERGE_REF_SHA}"
+    ]
+    [call] = [cmd for cmd in glab.calls if cmd[-1].endswith(f"commits/{MERGE_REF_SHA}")]
+    assert call == [
+        "glab",
+        "api",
+        "--hostname",
+        HOST,
+        f"projects/{quote(PATH, safe='')}/repository/commits/{MERGE_REF_SHA}",
+    ]
+
+
+@pytest.mark.parametrize("suffix", ["merge", "train"])
+def test_a_merged_results_pipeline_on_another_parent_counts_as_no_pipeline(glab, repo, suffix):
+    glab.keep(5)
+    merged_results_pipeline(glab, f"refs/merge-requests/5/{suffix}", "success")
+    glab.answers[("commit", MERGE_REF_SHA)] = {"id": MERGE_REF_SHA, "parent_ids": ["f" * 40, "d" * 40]}
+
+    pr = only(mine(repo))
+
+    assert pr.rollup is None
+    assert len(commit_endpoints(glab, MERGE_REF_SHA)) == 1
+
+
+@pytest.mark.parametrize("ref", ["feat/ready", "refs/merge-requests/999/merge", "refs/merge-requests/5/head"])
+def test_a_pipeline_of_another_ref_on_another_commit_counts_as_no_pipeline_without_a_commit_call(glab, repo, ref):
+    glab.keep(5)
+    merged_results_pipeline(glab, ref, "success")
+
+    pr = only(mine(repo))
+
+    assert pr.rollup is None
+    assert commit_endpoints(glab, MERGE_REF_SHA) == []
+
+
+def test_glab_runs_without_ambient_gitlab_tokens_and_keeps_the_rest_of_the_environment(monkeypatch, glab, repo):
+    for name in TOKEN_VARS:
+        monkeypatch.setenv(name, f"leaked-{name}")
+    monkeypatch.setenv("PR_SWEEP_PASSTHROUGH", "kept")
+
+    gitlab.glab_user(repo)
+    mine(repo)
+    others(repo)
+
+    assert len(glab.envs) > 3
+    expected = {key: value for key, value in os.environ.items() if key not in TOKEN_VARS}
+    for env in glab.envs:
+        assert env is not None
+        assert not set(TOKEN_VARS) & set(env)
+        assert expected.items() <= env.items()
+    assert expected["PR_SWEEP_PASSTHROUGH"] == "kept"
 
 
 @pytest.mark.parametrize(
