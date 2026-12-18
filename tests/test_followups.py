@@ -503,17 +503,14 @@ def test_a_follow_ups_file_from_0_6_0_without_delivery_times_loads_and_re_sends_
     assert "aws: nothing new" in h.lines
 
 
-def test_a_0_6_0_item_is_re_sent_with_the_unknown_time_line(h):
+@pytest.mark.parametrize(
+    "prior",
+    [stamped("1"), {**stamped("1"), "aws:1@sent": ["last tuesday"]}],
+    ids=["0.6.0-no-delivery-time", "unparseable-delivery-time"],
+)
+def test_an_item_with_no_usable_delivery_time_is_re_sent_with_the_unknown_time_line(h, prior):
     h.add_source("aws", [item("1")])
-    h.write_followups(stamped("1"))
-    assert h.run_followups() == 0, h.out
-    [text] = h.texts(WORK)
-    assert "re-sent: delivered at an unknown time, still open" in text
-
-
-def test_an_unparseable_delivery_time_is_re_sent_with_the_unknown_time_line_and_replaced(h):
-    h.add_source("aws", [item("1")])
-    h.write_followups({**stamped("1"), "aws:1@sent": ["last tuesday"]})
+    h.write_followups(prior)
     assert h.run_followups() == 0, h.out
     [text] = h.texts(WORK)
     assert "re-sent: delivered at an unknown time, still open" in text
