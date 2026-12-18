@@ -195,7 +195,7 @@ default = "gh"
 [[settings]]
 key = "followups"
 label = "Follow-up sources"
-description = "One item per source of due follow-ups. Sources of the same profile share one followups-<profile> session. A source whose gate fails still runs, but nothing from it is sent or recorded, and the pane shows how many items are due. An item still listed is sent again once its last delivery is older than the re-send days."
+description = "One item per source of due follow-ups. Sources of the same profile share one followups-<profile> session. A source whose gate fails still runs, but nothing from it is sent or recorded, and the pane shows how many items are due. If it then fails, the pane shows the error with the gate reason and the run does not count as failed. An item still listed is sent again once its last delivery is older than the re-send days."
 type = "object_list"
 
 [[settings.fields]]

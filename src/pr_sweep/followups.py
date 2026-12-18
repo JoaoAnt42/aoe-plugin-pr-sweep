@@ -115,6 +115,12 @@ class _Run:
         self.lines.append(line)
         self.failures += 1
 
+    def problem(self, line: str, closed: str | None) -> None:
+        if closed is None:
+            self.fail(line)
+        else:
+            self.lines.append(f"{line} (gate closed: {closed})")
+
     def due(self, source: Source, items: list[FollowUp]) -> list[FollowUp]:
         window = timedelta(days=self.cfg.followup_resend_days)
         now = datetime.now(UTC)
@@ -134,14 +140,14 @@ class _Run:
         closed = gate_closed(source)
         result = run(["sh", "-c", source.source], timeout=SOURCE_SECONDS, cwd=source.path)
         if result.returncode:
-            self.fail(f"{source.name}: {reason(result)}")
+            self.problem(f"{source.name}: {reason(result)}", closed)
             return
         stderr = [line.strip() for line in result.stderr.splitlines() if line.strip()]
         self.lines.extend(clip(f"{source.name}: {line}", PANE_LINE_CHARS) for line in stderr[:STDERR_LINES])
         try:
             items, skipped = parse_items(source.name, result.stdout)
         except Failed as error:
-            self.fail(f"{source.name}: {error}")
+            self.problem(f"{source.name}: {error}", closed)
             return
         self.lines.extend(skipped)
         new = self.due(source, items)

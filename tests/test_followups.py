@@ -174,7 +174,7 @@ def test_a_launched_session_whose_kickoff_is_not_confirmed_is_still_recorded(h):
     h.fake.capture_rc = 1
     assert h.run_followups() == 0, h.out
     assert h.lines_with("kickoff not confirmed") == [f"{WORK} kickoff not confirmed"]
-    assert list(stamps(h.sent_state())) == ["aws:1"]
+    assert sorted(h.sent_state()) == ["aws:1", "aws:1@sent"]
 
 
 @pytest.mark.parametrize("kind", ["lookup", "add", "send"])
@@ -193,7 +193,7 @@ def test_a_failed_delivery_records_nothing_for_its_profile_and_other_profiles_st
     h.run_followups()
     assert [line for line in h.lines if line.startswith(WORK) and "boom-reason" in line] != []
     assert len(h.texts(HOME)) == 1
-    assert list(stamps(h.sent_state())) == ["home:c1"]
+    assert sorted(h.sent_state()) == ["home:c1", "home:c1@sent"]
 
 
 def test_an_item_is_sent_once_per_source_id_and_text_and_again_when_its_text_changes(h):
@@ -240,7 +240,7 @@ def test_a_source_with_unusable_output_fails_alone_and_records_nothing(h, answer
     assert why in line.lower()
     [text] = h.texts(WORK)
     assert sorted(sections(text)) == ["1"]
-    assert list(stamps(h.sent_state())) == ["good:1"]
+    assert sorted(h.sent_state()) == ["good:1", "good:1@sent"]
 
 
 def test_malformed_items_are_skipped_with_a_line_and_the_rest_are_still_sent(h):
@@ -378,7 +378,7 @@ def test_a_live_follow_up_run_sends_even_when_the_pr_sweep_is_in_dry_run(h):
     h.add_source("aws", [item("1")])
     assert h.run_followups() == 0, h.out
     assert len(h.texts(WORK)) == 1
-    assert list(stamps(h.sent_state())) == ["aws:1"]
+    assert sorted(h.sent_state()) == ["aws:1", "aws:1@sent"]
 
 
 @pytest.mark.parametrize(("follow_dry", "sweep_dry", "adds"), [(True, False, 1), (False, True, 0)])
@@ -404,7 +404,7 @@ def test_a_run_touches_only_its_own_state_files(h):
         "kickoffs",
     }
     assert [path.name for path in h.kickoffs.iterdir()] == [f"{WORK}.md"]
-    assert list(stamps(h.sent_state())) == ["aws:1"]
+    assert sorted(h.sent_state()) == ["aws:1", "aws:1@sent"]
 
 
 @pytest.mark.parametrize("text", ["{not json", "[]", '{"aws:1": "x"}', '{"aws:1": [1]}'])
@@ -432,7 +432,7 @@ def test_a_stop_between_profiles_keeps_what_was_recorded_and_ends_with_the_stopp
     h.add_source("home", [item("c1")], profile="home")
     assert h.run_followups(stop=lambda: len(h.fake.delivered) >= 1) == 0, h.out
     assert [title for title, _ in h.fake.delivered] == [WORK]
-    assert list(stamps(h.sent_state())) == ["aws:a1"]
+    assert sorted(h.sent_state()) == ["aws:a1", "aws:a1@sent"]
     assert h.lines[-1] == STOPPED
 
 
@@ -473,9 +473,9 @@ def test_an_item_still_listed_is_sent_again_with_a_re_sent_line_once_its_last_de
     assert state["aws:new@sent"] != [] and len(state["aws:new@sent"]) == 1
     [renewed] = state["aws:old@sent"]
     assert renewed != long_ago
-    assert abs(
-        datetime.fromisoformat(renewed).replace(tzinfo=None) - datetime.now(UTC).replace(tzinfo=None)
-    ) < timedelta(days=1)
+    stored = datetime.fromisoformat(renewed)
+    assert stored.tzinfo is not None
+    assert abs(datetime.now(UTC) - stored) < timedelta(seconds=30)
     assert f"Now{NUL}{CHECK}" in state["aws:old"]
 
 
@@ -503,6 +503,44 @@ def test_a_follow_ups_file_from_0_6_0_without_delivery_times_loads_and_re_sends_
     assert "aws: nothing new" in h.lines
 
 
+def test_a_0_6_0_item_is_re_sent_with_the_unknown_time_line(h):
+    h.add_source("aws", [item("1")])
+    h.write_followups(stamped("1"))
+    assert h.run_followups() == 0, h.out
+    [text] = h.texts(WORK)
+    assert "re-sent: delivered at an unknown time, still open" in text
+
+
+def test_an_unparseable_delivery_time_is_re_sent_with_the_unknown_time_line_and_replaced(h):
+    h.add_source("aws", [item("1")])
+    h.write_followups({**stamped("1"), "aws:1@sent": ["last tuesday"]})
+    assert h.run_followups() == 0, h.out
+    [text] = h.texts(WORK)
+    assert "re-sent: delivered at an unknown time, still open" in text
+    [renewed] = h.sent_state()["aws:1@sent"]
+    assert datetime.fromisoformat(renewed).tzinfo is not None
+
+
+@pytest.mark.parametrize(
+    ("age", "re_sent"),
+    [(timedelta(days=3), True), (timedelta(days=3) - timedelta(minutes=1), False)],
+    ids=["exactly-the-window", "a-minute-younger"],
+)
+def test_the_re_send_window_includes_a_delivery_exactly_that_old(h, age, re_sent):
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    h.add_source("aws", [item("1")])
+    h.write_followups({**stamped("1"), "aws:1@sent": [(now - age).isoformat()]})
+    with mock.patch.object(followups, "datetime", Clock):
+        assert h.run_followups() == 0, h.out
+    assert len(h.texts(WORK)) == (1 if re_sent else 0)
+
+
 def test_a_closed_gate_counts_what_it_would_have_delivered_and_the_next_open_run_delivers_it(h):
     h.add_source("aws", [item("old"), item("recent"), item("new")], gate="aws-gate")
     h.add_source("db", [item("1")], gate="db-gate")
@@ -527,3 +565,32 @@ def test_a_closed_gate_counts_what_it_would_have_delivered_and_the_next_open_run
     assert h.run_followups() == 0, h.out
     [text] = h.texts(WORK)
     assert sorted(sections(text)) == ["new", "old"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        ((2, "", "boom from source"), "boom from source"),
+        ((124, "", "timed out after 120s"), "timed out after 120s"),
+        ((0, "<html>502</html>", ""), "output is not JSON"),
+        ((0, '{"id": "1"}', ""), "output is not a JSON list"),
+    ],
+    ids=["exit", "timeout", "html", "not-a-list"],
+)
+def test_a_source_that_fails_behind_a_closed_gate_is_a_line_and_not_a_failure(h, answer, shown):
+    h.add_source("aws", [item("1")], gate="aws-gate")
+    h.fake.shell["aws-gate"] = (3, "", "")
+    h.fake.shell["aws-source"] = answer
+    assert h.run_followups() == 0, h.out
+    [line] = [line for line in h.lines if line.startswith("aws:")]
+    assert shown in line
+    assert line.endswith("(gate closed: exit 3)")
+    assert h.fake.delivered == []
+    assert not h.followups_file.exists()
+
+
+def test_a_source_that_fails_behind_an_open_gate_still_fails_the_run(h):
+    h.add_source("aws", [item("1")], gate="aws-gate")
+    h.fake.shell["aws-source"] = (2, "", "boom from source")
+    assert h.run_followups() == 1
+    assert "aws: boom from source" in h.lines
