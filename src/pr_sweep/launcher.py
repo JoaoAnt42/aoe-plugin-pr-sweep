@@ -68,9 +68,14 @@ def _at(session: Live, path: Path) -> bool:
     return session.path is not None and os.path.realpath(session.path) == os.path.realpath(path)
 
 
-def _titled(live: list[Live], title: str) -> str | None:
+def _newest(live: list[Live], title: str) -> Live | None:
     titled = [session for session in live if session.title == title]
-    return max(titled, key=lambda session: session.created_at).id if titled else None
+    return max(titled, key=lambda session: session.created_at) if titled else None
+
+
+def _titled(live: list[Live], title: str) -> str | None:
+    newest = _newest(live, title)
+    return newest.id if newest else None
 
 
 def find_inbox(profile: str, title: str) -> str | None:
@@ -88,10 +93,7 @@ def _here(profile: str, path: Path) -> list[Live]:
 
 def find_session(profile: str, title: str, path: Path, review_title: str) -> Live | None:
     here = _here(profile, path)
-    titled = [session for session in here if session.title == title]
-    if titled:
-        return max(titled, key=lambda session: session.created_at)
-    return next((session for session in here if session.title != review_title), None)
+    return _newest(here, title) or next((session for session in here if session.title != review_title), None)
 
 
 def review_session(profile: str, path: Path, title: str) -> str | None:
@@ -213,6 +215,7 @@ def _kickoff_landed(profile: str, session_id: str, kickoff: Path) -> bool:
 
 
 def launch(target: Target, text: str, ctx: Ctx) -> bool:
+    ctx.landed = None
     kickoff = ctx.state_dir / f"{target.kickoff}.md"
     try:
         kickoff.parent.mkdir(parents=True, exist_ok=True)
@@ -220,7 +223,6 @@ def launch(target: Target, text: str, ctx: Ctx) -> bool:
     except OSError as error:
         raise Failed(f"cannot write {kickoff}: {error}") from error
     prompt = target.prompt.format(kickoff=kickoff)
-    ctx.landed = None
     ctx.created += 1
     ctx.opened[target.profile] = target.title
     added = run(

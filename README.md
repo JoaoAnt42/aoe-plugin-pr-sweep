@@ -376,7 +376,7 @@ The inbox session is launched the same way, with its own prompt:
 Read <kickoff> (the pr-sweep inbox): tell the user what it says, and act only when they ask.
 ```
 
-Receive and review sessions get `Read <kickoff> and execute it. Follow its instructions exactly. Start now.` The inbox session only reads the message to you and acts when you ask. The inbox header goes on every inbox message, including ones sent with `aoe send`.
+Receive and review sessions get `Read <kickoff> and execute it. Follow its instructions exactly. Start now.` The inbox session only reads the message to you and acts when you ask.
 
 A profile gets one session at a time:
 

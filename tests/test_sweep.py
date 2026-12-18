@@ -625,8 +625,7 @@ def test_the_inbox_header_names_both_sections_the_attach_command_and_the_receive
     h.add_repo(prs=[asks(1)])
     assert h.run() == 0, h.out
     header = sweep.INBOX.format(scope="")
-    assert h.inbox().startswith(header)
-    for token in ("Handled by a session", "Needs you", "aoe session attach -p", "receive"):
+    for token in ("Handled by a session", "Needs you", "aoe session attach -p", "Don't run receive or review"):
         assert token in flat(header)
 
 

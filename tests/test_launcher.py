@@ -381,7 +381,6 @@ def prompt_of(world):
 def test_launch_passes_the_default_execute_prompt_formatted_with_the_kickoff_path(world):
     launcher.launch(world.target(), "text", world.ctx())
     kickoff = world.state_dir / "pr-widgets-9.md"
-    assert prompt_of(world) == launcher.EXECUTE_PROMPT.format(kickoff=kickoff)
     assert prompt_of(world) == f"Read {kickoff} and execute it. Follow its instructions exactly. Start now."
 
 
