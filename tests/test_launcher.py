@@ -164,7 +164,7 @@ def test_find_session_picks_the_newest_live_session_of_the_profile_with_the_titl
         session("s-trashed", "pr-widgets-9", state="trashed", created="2026-12-16T08:00:00Z", path=where),
         session("s-other-profile", "pr-widgets-9", profile="p2", created="2026-12-16T09:00:00Z", path=where),
     ]
-    assert launcher.find_session(PROFILE, "pr-widgets-9", where, "review-widgets") == "s-new"
+    assert launcher.find_session(PROFILE, "pr-widgets-9", where, "review-widgets").id == "s-new"
 
 
 @pytest.mark.parametrize(
@@ -195,8 +195,48 @@ def test_find_session_only_counts_live_sessions_at_the_worktree(world, tmp_path,
         if "path" in item:
             item["path"] = item["path"].replace("@", str(where))
     world.sessions = sessions
-    assert launcher.find_session(PROFILE, "pr-widgets-9", where, "review-widgets") == expected, label
+    found = launcher.find_session(PROFILE, "pr-widgets-9", where, "review-widgets")
+    assert (found.id if found else None) == expected, label
     assert len(world.commands("aoe", "list")) == 1
+
+
+def test_find_session_returns_the_real_title_of_a_session_started_at_the_worktree_under_another_title(world, tmp_path):
+    where = tmp_path / "wt-existing"
+    world.sessions = [session("s-mine", "my-own-work", path=where)]
+    found = launcher.find_session(PROFILE, "pr-widgets-9", where, "review-widgets")
+    assert found.id == "s-mine"
+    assert found.title == "my-own-work"
+
+
+def test_find_session_returns_the_titled_session_with_its_title(world, tmp_path):
+    where = tmp_path / "wt-existing"
+    world.sessions = [session("s-mine", "my-own-work", path=where), session("s-title", "pr-widgets-9", path=where)]
+    found = launcher.find_session(PROFILE, "pr-widgets-9", where, "review-widgets")
+    assert found.id == "s-title"
+    assert found.title == "pr-widgets-9"
+
+
+def test_review_session_is_the_id_of_the_newest_live_session_at_the_path_with_the_title(world, tmp_path):
+    where = tmp_path / "wt-existing"
+    world.sessions = [
+        session("s-old", "review-widgets", created="2026-12-13T08:00:00Z", path=where),
+        session("s-new", "review-widgets", created="2026-12-15T08:00:00Z", path=where),
+        session("s-trashed", "review-widgets", state="trashed", created="2026-12-16T08:00:00Z", path=where),
+        session("s-other-profile", "review-widgets", profile="p2", created="2026-12-16T09:00:00Z", path=where),
+        session("s-elsewhere", "review-widgets", created="2026-12-16T10:00:00Z", path=tmp_path / "elsewhere"),
+        session("s-other-title", "pr-widgets-9", created="2026-12-16T11:00:00Z", path=where),
+    ]
+    assert launcher.review_session(PROFILE, where, "review-widgets") == "s-new"
+
+
+def test_review_session_is_none_without_a_live_session_at_the_path_with_the_title(world, tmp_path):
+    where = tmp_path / "wt-existing"
+    world.sessions = [
+        session("s-trashed", "review-widgets", state="trashed", path=where),
+        session("s-elsewhere", "review-widgets", path=tmp_path / "elsewhere"),
+        session("s-other-title", "pr-widgets-9", path=where),
+    ]
+    assert launcher.review_session(PROFILE, where, "review-widgets") is None
 
 
 @pytest.mark.parametrize(
@@ -331,6 +371,67 @@ def test_deliver_without_a_session_writes_the_kickoff_and_adds_one_confirmed_in_
     ]
     assert world.captures == 3
     assert ctx.created == 1
+
+
+def prompt_of(world):
+    (add,) = world.commands("aoe", "add")
+    return add[add.index("--prompt") + 1]
+
+
+def test_launch_passes_the_default_execute_prompt_formatted_with_the_kickoff_path(world):
+    launcher.launch(world.target(), "text", world.ctx())
+    kickoff = world.state_dir / "pr-widgets-9.md"
+    assert prompt_of(world) == launcher.EXECUTE_PROMPT.format(kickoff=kickoff)
+    assert prompt_of(world) == f"Read {kickoff} and execute it. Follow its instructions exactly. Start now."
+
+
+def test_launch_passes_the_prompt_of_the_target_formatted_with_the_kickoff_path(world):
+    target = Target(
+        PROFILE, "pr-widgets-9", Path(world.worktree("feat/pr-9")), "pr-widgets-9", "Read {kickoff} (custom)"
+    )
+    launcher.launch(target, "text", world.ctx())
+    assert prompt_of(world) == f"Read {world.state_dir / 'pr-widgets-9.md'} (custom)"
+
+
+def test_launch_records_the_id_of_the_new_session_as_landed(world):
+    world.capture_outputs = ["pr-widgets-9.md"]
+    ctx = world.ctx()
+    assert launcher.launch(world.target(), "text", ctx) is True
+    assert ctx.landed == "new-pr-widgets-9"
+
+
+def test_launch_records_the_new_session_as_landed_even_when_the_kickoff_never_shows(world):
+    ctx = world.ctx()
+    assert launcher.launch(world.target(), "text", ctx) is False
+    assert ctx.landed == "new-pr-widgets-9"
+
+
+def test_launch_leaves_landed_none_and_unconfirmed_when_the_session_is_not_listed_after_the_add(world, monkeypatch):
+    inner = world.run
+    monkeypatch.setattr(
+        launcher,
+        "run",
+        lambda cmd, env=None, timeout=60: done(0, "[]") if cmd[:2] == ["aoe", "list"] else inner(cmd, env, timeout),
+    )
+    ctx = world.ctx()
+    ctx.landed = "stale"
+    assert launcher.launch(world.target(), "text", ctx) is False
+    assert ctx.landed is None
+
+
+def test_launch_leaves_landed_none_and_unconfirmed_when_the_list_after_the_add_fails(world, monkeypatch):
+    inner = world.run
+    monkeypatch.setattr(
+        launcher,
+        "run",
+        lambda cmd, env=None, timeout=60: (
+            done(1, "", "list-boom") if cmd[:2] == ["aoe", "list"] else inner(cmd, env, timeout)
+        ),
+    )
+    ctx = world.ctx()
+    ctx.landed = "stale"
+    assert launcher.launch(world.target(), "text", ctx) is False
+    assert ctx.landed is None
 
 
 def test_deliver_finds_the_kickoff_name_in_a_capture_that_wrapped_it(world):
