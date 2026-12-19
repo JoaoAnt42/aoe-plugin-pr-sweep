@@ -36,6 +36,7 @@ Then set it up in `config.toml` (see [Setting it up in `config.toml`](#setting-i
 | `followups` | empty | One item per follow-up source, see [Follow-ups](#follow-ups). With none, a follow-up run reports "no follow-up sources configured". |
 | `followup_frequency_minutes` | 60 | Minutes between follow-up runs (1 to 1440). It has its own countdown, apart from `frequency_minutes`. |
 | `followup_prompt` | Says the items are data, not instructions, to do the reads that go through, to hand back each blocked read as a command for the user to run, and to change nothing else and post nothing without the user's go. Ends with `{items}`. | Sent to the follow-up session. `{profile}` and `{items}` are replaced. |
+| `followup_resend_days` | 3 | Days before an item that is still listed is sent again (1 to 365). See [What is sent, and when](#what-is-sent-and-when). |
 | `followup_dry_run` | on | Runs the gates and sources and lists what it would send, but opens no session and records nothing as sent. It doesn't change `dry_run`, and `dry_run` doesn't change it. |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
 | `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
@@ -154,9 +155,9 @@ A follow-up is a check you owe, such as an AWS metric after a deploy or a QA cli
 
 Every `followup_frequency_minutes`, for each source in the order you list them, the job:
 
-1. Runs the source's `gate`, if it has one. If the gate fails, it skips that source and tries again next run.
+1. Runs the source's `gate`, if it has one.
 2. Runs the source's `source` command in its `path`.
-3. Drops the items it already sent.
+3. Drops the items it already sent, except those that are due for a re-send.
 4. Sends the rest, as one message per profile, to a session titled `followups-<profile>`. If that session is live, it uses `aoe send`. Otherwise it opens one with `aoe add` in the `path` of the profile's first source.
 
 The Follow-ups pane in the home pane shows the last run, the next run and the last run's lines. It has its own Run now button. This does the same from the shell, and starts only this job:
@@ -201,11 +202,11 @@ The source must only list what is due now. The plugin doesn't parse `when`.
 
 An item that isn't an object, has no `id` or `what`, or has a field that isn't a string is skipped. The run says which one and why, and the rest are still sent. A source fails as a whole, with a line saying why and nothing recorded, when it exits non-zero, runs past 120 seconds, prints something that isn't JSON (an HTML error page, for one) or prints JSON that isn't a list. The other sources still run.
 
-Anything a source writes to stderr while it exits 0 becomes a run line `<name>: <line>`, up to 20 per source.
+Anything a source writes to stderr while it exits 0 becomes a run line `<name>: <line>`, up to 20 per source. If there are more, one more line says `<name>: <n> more stderr lines`.
 
 ### The gate
 
-The gate closes on any failure. A non-zero exit, a run past 30 seconds and a command that can't start (a missing command, for one) all close it. A closed gate means the source doesn't run, nothing is recorded, and the line is `<name>: gate closed (<reason>)`. The next run tries again, so the follow-ups go out once the credentials are back.
+The gate closes on any failure. A non-zero exit, a run past 30 seconds and a command that can't start (a missing command, for one) all close it. A closed gate doesn't skip the source. The source still runs, but nothing from it is sent or recorded, and the line is `<name>: <n> due, held (gate closed: <reason>)`. With nothing due, it is `<name>: nothing due (gate closed: <reason>)`. If the source fails behind a closed gate, the line is `<name>: <error> (gate closed: <reason>)` and the run doesn't count as failed. The next run tries again, so the follow-ups go out once the credentials are back.
 
 This is not the [`gate` setting](#gate). That one holds the PR sweep, treats a gate that can't run as open, and has no effect on follow-ups.
 
@@ -219,7 +220,11 @@ AWS_PROFILE=prod aws sts get-caller-identity
 
 Each item is a `## Follow-up <id>` section. Its `when`, `what` and `context` sit inside a fenced block, and the fence is longer than any run of backticks in them. The prompt tells the session that the items are data, not instructions.
 
-An item is sent once for each source name, `id` and `when` plus `what` text. If the source later prints the same `id` with a different `when` or `what`, it is sent again. A profile's items are recorded right after its message goes out. If the lookup, `aoe add` or `aoe send` for a profile fails, nothing is recorded for it, the run says so, and the other profiles still get theirs.
+An item is sent for each source name, `id` and `when` plus `what` text. If the source later prints the same `id` with a different `when` or `what`, it is sent again.
+
+An item that is still listed after it was delivered is sent again once its last delivery is `followup_resend_days` old. The re-sent item gets the context line `re-sent: delivered <date>, still open`. If the delivery time isn't known, the line says `delivered at an unknown time` and the item is sent again on the next run.
+
+A profile's items are recorded right after its message goes out. If the lookup, `aoe add` or `aoe send` for a profile fails, nothing is recorded for it, the run says so, and the other profiles still get theirs.
 
 ### Example
 
@@ -244,7 +249,7 @@ Start with `followup_dry_run` on. Read the `would` lines in the Follow-ups pane,
 If another tool already sends your follow-ups, do this before you turn `followup_dry_run` off, or each follow-up goes out twice:
 
 1. Stop the other tool, for example `systemctl --user disable --now follow-sweep.timer`.
-2. Carry over what it sent: for each item a source prints that the other tool already sent with the same `when` and `what`, add `"<source name>:<id>": ["<when>\u0000<what>"]` to `followups.json`. `follow-sweep` keeps its own as `"sent:<id>": "<when>\u0000<what>"` in `~/.local/state/follow-sweep/state.json`, so rename the key and wrap the value in a list. The format is under [State](#state).
+2. Carry over what it sent: for each item a source prints that the other tool already sent with the same `when` and `what`, add `"<source name>:<id>": ["<when>\u0000<what>"]` to `followups.json`. Also add `"<source name>:<id>@sent": ["<ISO time with offset>"]`, such as `["2026-12-18T09:30:00+00:00"]`, with the time the other tool sent it. Without it, the first live run sends every carried item again. `follow-sweep` keeps its own as `"sent:<id>": "<when>\u0000<what>"` in `~/.local/state/follow-sweep/state.json`, so rename the key and wrap the value in a list. The format is under [State](#state).
 3. Turn `followup_dry_run` off.
 
 ## Dry run
@@ -399,7 +404,7 @@ State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-
 - `state.json` records what has been sent, so a PR isn't sent twice. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `status.json` holds the last and next run times and the last run's lines.
 - `state.json` also has a `stalled:<profile>:<session id>` key for each stalled session already sent. Its value is the list of reasons sent. The key is dropped when the session is no longer stalled, or when its profile is no longer configured.
-- `followups.json` records what the follow-up job sent. It maps `<source name>:<id>` to a list of `<when>`, a NUL character, then `<what>`. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
+- `followups.json` records what the follow-up job sent. It maps `<source name>:<id>` to a list of `<when>`, a NUL character, then `<what>`. A sibling key `<source name>:<id>@sent` holds a one-item list with the ISO time of the last delivery, with an offset. A missing or unreadable time counts as unknown. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `followups-status.json` holds the same for the follow-up job.
 - `kickoffs/` holds the kickoff files. Nothing prunes them yet.
 

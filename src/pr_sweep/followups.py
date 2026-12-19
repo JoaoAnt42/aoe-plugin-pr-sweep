@@ -144,6 +144,9 @@ class _Run:
             return
         stderr = [line.strip() for line in result.stderr.splitlines() if line.strip()]
         self.lines.extend(clip(f"{source.name}: {line}", PANE_LINE_CHARS) for line in stderr[:STDERR_LINES])
+        if len(stderr) > STDERR_LINES:
+            more = f"{source.name}: {len(stderr) - STDERR_LINES} more stderr lines"
+            self.lines.append(clip(more, PANE_LINE_CHARS))
         try:
             items, skipped = parse_items(source.name, result.stdout)
         except Failed as error:

@@ -287,6 +287,8 @@ def test_each_non_empty_stderr_line_of_a_source_that_exits_zero_becomes_a_run_li
     assert h.run_followups() == 0, h.out
     warned = [line for line in h.lines if line.startswith("aws: warn-")]
     assert len(warned) == 20
+    assert "aws: 5 more stderr lines" in h.lines
+    assert not any(line.startswith("db: ") and "more stderr" in line for line in h.lines)
     assert "db: db-warn-1" in h.lines
     assert "db: db-warn-2" in h.lines
     assert not any(line.rstrip() == "aws:" for line in h.lines)
