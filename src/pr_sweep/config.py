@@ -22,6 +22,7 @@ GITLAB_REMOTES = (
 )
 INBOX_MODES = ("overall", "per_profile")
 FREQUENCY_BOUNDS = (1, 1440)
+RESEND_DAYS_BOUNDS = (1, 365)
 
 DEFAULT_RECEIVE_PROMPT = (
     "Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.\n\n"
@@ -96,6 +97,7 @@ class Config:
     followup_frequency_minutes: int = 60
     followup_prompt: str = DEFAULT_FOLLOWUP_PROMPT
     followup_dry_run: bool = True
+    followup_resend_days: int = 3
 
 
 def parse_remote(url: str, gitlab_hosts: Sequence[str] = ()) -> tuple[str, dict[str, str]] | None:
@@ -258,6 +260,7 @@ def _load_followups(raw: Any, cfg: Config) -> None:
 def load(settings: dict[str, Any]) -> Config:
     defaults = Config()
     low, high = FREQUENCY_BOUNDS
+    resend_low, resend_high = RESEND_DAYS_BOUNDS
     cfg = Config(
         frequency_minutes=min(max(low, _count(settings.get("frequency_minutes"), defaults.frequency_minutes)), high),
         dry_run=_flag(settings.get("dry_run"), default=defaults.dry_run),
@@ -274,6 +277,9 @@ def load(settings: dict[str, Any]) -> Config:
         ),
         followup_prompt=_text(settings.get("followup_prompt")) or defaults.followup_prompt,
         followup_dry_run=_flag(settings.get("followup_dry_run"), default=defaults.followup_dry_run),
+        followup_resend_days=min(
+            max(resend_low, _count(settings.get("followup_resend_days"), defaults.followup_resend_days)), resend_high
+        ),
     )
     logins = settings.get("ignore_logins")
     if isinstance(logins, list):

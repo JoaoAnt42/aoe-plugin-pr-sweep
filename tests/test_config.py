@@ -357,3 +357,25 @@ def test_follow_up_prompt_and_dry_run_come_from_the_settings():
 
     assert cfg.followup_prompt == "Check {items} for {profile}"
     assert cfg.followup_dry_run is False
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, 3),
+        ({"followup_resend_days": "5"}, 3),
+        ({"followup_resend_days": 2.5}, 3),
+        ({"followup_resend_days": True}, 3),
+        ({"followup_resend_days": None}, 3),
+        ({"followup_resend_days": 0}, 1),
+        ({"followup_resend_days": -4}, 1),
+        ({"followup_resend_days": 7}, 7),
+        ({"followup_resend_days": 365}, 365),
+        ({"followup_resend_days": 366}, 365),
+        ({"followup_resend_days": 10**9}, 365),
+    ],
+    ids=["missing", "string", "float", "bool", "null", "zero", "negative", "valid", "max", "above-max", "huge"],
+)
+def test_follow_up_resend_days_is_an_int_from_one_to_365_and_falls_back_to_three(settings, expected):
+    assert config.load(settings).followup_resend_days == expected
+    assert config.Config().followup_resend_days == 3
