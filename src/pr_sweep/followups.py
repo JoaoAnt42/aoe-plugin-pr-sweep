@@ -201,7 +201,6 @@ class _Run:
 
     def deliver(self, profile: str, found: list[tuple[Source, FollowUp]]) -> bool:
         title = _inbox_title(profile)
-        ctx = Ctx(state_dir=self.state_dir / "kickoffs")
         try:
             session = self.inbox(profile)
         except Failed:
@@ -212,6 +211,7 @@ class _Run:
                 return True
             text = _text(self.cfg, profile, [item for _, item in found])
             target = Target(profile, title, self.where[profile], title)
+            ctx = Ctx(state_dir=self.state_dir / "kickoffs")
             confirmed = launcher.deliver(target, text, ctx, session)
         except Failed as error:
             self.fail(f"{title} {error}")
