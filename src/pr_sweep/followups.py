@@ -85,8 +85,12 @@ def _resent_line(sent: datetime | None) -> str:
     return f"re-sent: {when}, still open"
 
 
+def _inbox_title(profile: str) -> str:
+    return f"followups-{profile}"
+
+
 def _closed_line(profile: str) -> str:
-    return f"re-sent: followups-{profile} was closed"
+    return f"re-sent: {_inbox_title(profile)} was closed"
 
 
 def _section(item: FollowUp) -> str:
@@ -122,7 +126,7 @@ class _Run:
 
     def inbox(self, profile: str) -> str | None:
         if profile not in self.inboxes:
-            title = f"followups-{profile}"
+            title = _inbox_title(profile)
             try:
                 self.inboxes[profile] = launcher.find_inbox(profile, title)
             except Failed as error:
@@ -133,11 +137,12 @@ class _Run:
             raise found
         return found
 
-    def session_closed(self, profile: str) -> bool:
+    def session_closed(self, profile: str, recorded: list[str]) -> bool:
         try:
-            return self.inbox(profile) is None
+            live = self.inbox(profile)
         except Failed:
             return False
+        return live is None if not recorded else live != recorded[0]
 
     def problem(self, line: str, closed: str | None) -> None:
         if closed is None:
@@ -157,7 +162,9 @@ class _Run:
             sent = _sent_at(self.state.get(f"{key}@sent", []))
             if sent is None or now - sent >= window:
                 line = _resent_line(sent)
-            elif self.cfg.followup_resend_when_closed and self.session_closed(source.profile):
+            elif self.cfg.followup_resend_when_closed and self.session_closed(
+                source.profile, self.state.get(f"{key}@session", [])
+            ):
                 line = _closed_line(source.profile)
             else:
                 continue
@@ -193,7 +200,8 @@ class _Run:
             self.lines.append(f"{source.name}: nothing due")
 
     def deliver(self, profile: str, found: list[tuple[Source, FollowUp]]) -> bool:
-        title = f"followups-{profile}"
+        title = _inbox_title(profile)
+        ctx = Ctx(state_dir=self.state_dir / "kickoffs")
         try:
             session = self.inbox(profile)
         except Failed:
@@ -204,17 +212,23 @@ class _Run:
                 return True
             text = _text(self.cfg, profile, [item for _, item in found])
             target = Target(profile, title, self.where[profile], title)
-            confirmed = launcher.deliver(target, text, Ctx(state_dir=self.state_dir / "kickoffs"), session)
+            confirmed = launcher.deliver(target, text, ctx, session)
         except Failed as error:
             self.fail(f"{title} {error}")
             return True
         sent = datetime.now(UTC).isoformat()
+        delivered_into = session if session is not None else ctx.landed
         for source, item in found:
             key = f"{source.name}:{item.id}"
             stamps = self.state.get(key, [])
             if _stamp(item) not in stamps:
                 self.state[key] = [*stamps, _stamp(item)]
             self.state[f"{key}@sent"] = [sent]
+            if self.cfg.followup_resend_when_closed:
+                if delivered_into is None:
+                    self.state.pop(f"{key}@session", None)
+                else:
+                    self.state[f"{key}@session"] = [delivered_into]
         if not confirmed:
             self.lines.append(f"{title} kickoff not confirmed")
         try:
