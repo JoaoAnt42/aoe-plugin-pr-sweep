@@ -18,7 +18,7 @@ Every run it does this for each repository you list:
 
 ## See it
 
-VIDEO_URL
+https://github.com/user-attachments/assets/b2a0f983-51a7-4e81-9629-ece69df3a4b7
 
 The video is an illustration of a run, with made-up repositories, not a recording of a real one. It shows PR Sweep 0.8.0 and was made on 2026-12-20. The [slides](docs/media/pr-sweep-slides.pdf) go through it in more detail.
 
