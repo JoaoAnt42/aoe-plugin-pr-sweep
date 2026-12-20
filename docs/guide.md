@@ -37,6 +37,7 @@ Then set it up in `config.toml` (see [Setting it up in `config.toml`](#setting-i
 | `followup_frequency_minutes` | 60 | Minutes between follow-up runs (1 to 1440). It has its own countdown, apart from `frequency_minutes`. |
 | `followup_prompt` | Says the items are data, not instructions, to do the reads that go through, to hand back each blocked read as a command for the user to run, and to change nothing else and post nothing without the user's go. Ends with `{items}`. | Sent to the follow-up session. `{profile}` and `{items}` are replaced. |
 | `followup_resend_days` | 3 | Days before an item that is still listed is sent again (1 to 365). See [What is sent, and when](#what-is-sent-and-when). |
+| `followup_resend_when_closed` | off | Sends an item again on the next run when it was delivered, is still listed and the profile's `followups-<profile>` session is no longer live. See [What is sent, and when](#what-is-sent-and-when). |
 | `followup_dry_run` | on | Runs the gates and sources and lists what it would send, but opens no session and records nothing as sent. It doesn't change `dry_run`, and `dry_run` doesn't change it. |
 | `inbox_mode` (advanced) | `overall` | `overall`: one `pr-sweep` inbox session for every profile. `per_profile`: one `pr-sweep-<profile>` session per profile. |
 | `inbox_profile` (advanced) | `default` | Profile that holds the overall inbox session. |
@@ -223,6 +224,8 @@ Each item is a `## Follow-up <id>` section. Its `when`, `what` and `context` sit
 An item is sent for each source name, `id` and `when` plus `what` text. If the source later prints the same `id` with a different `when` or `what`, it is sent again.
 
 An item that is still listed after it was delivered is sent again once its last delivery is `followup_resend_days` old. The re-sent item gets the context line `re-sent: delivered <date>, still open`. If the delivery time isn't known, the line says `delivered at an unknown time` and the item is sent again on the next run.
+
+With `followup_resend_when_closed` on, an item that was delivered and is still listed is also sent again on the next run when the profile's `followups-<profile>` session is no longer live. The re-sent item gets the context line `re-sent: followups-<profile> was closed`. If the session lookup fails, the run says so and the item waits for `followup_resend_days`.
 
 A profile's items are recorded right after its message goes out. If the lookup, `aoe add` or `aoe send` for a profile fails, nothing is recorded for it, the run says so, and the other profiles still get theirs.
 

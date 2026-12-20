@@ -271,6 +271,13 @@ default = 3
 min = 1
 max = 365
 
+[[settings]]
+key = "followup_resend_when_closed"
+label = "Re-send follow-ups when their session is closed"
+description = "A follow-up the source still lists is sent again on the next run when the profile's followups session is no longer live."
+type = "bool"
+default = false
+
 [[provider_calls]]
 name = "run_now"
 

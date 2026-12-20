@@ -98,6 +98,7 @@ class Config:
     followup_prompt: str = DEFAULT_FOLLOWUP_PROMPT
     followup_dry_run: bool = True
     followup_resend_days: int = 3
+    followup_resend_when_closed: bool = False
 
 
 def parse_remote(url: str, gitlab_hosts: Sequence[str] = ()) -> tuple[str, dict[str, str]] | None:
@@ -279,6 +280,9 @@ def load(settings: dict[str, Any]) -> Config:
         followup_dry_run=_flag(settings.get("followup_dry_run"), default=defaults.followup_dry_run),
         followup_resend_days=min(
             max(resend_low, _count(settings.get("followup_resend_days"), defaults.followup_resend_days)), resend_high
+        ),
+        followup_resend_when_closed=_flag(
+            settings.get("followup_resend_when_closed"), default=defaults.followup_resend_when_closed
         ),
     )
     logins = settings.get("ignore_logins")

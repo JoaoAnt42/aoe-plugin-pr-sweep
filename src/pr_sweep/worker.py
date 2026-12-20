@@ -54,6 +54,7 @@ SETTING_KEYS = (
     "followup_prompt",
     "followup_dry_run",
     "followup_resend_days",
+    "followup_resend_when_closed",
 )
 
 _EOF = object()

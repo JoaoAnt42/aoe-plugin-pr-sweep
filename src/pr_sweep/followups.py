@@ -85,6 +85,10 @@ def _resent_line(sent: datetime | None) -> str:
     return f"re-sent: {when}, still open"
 
 
+def _closed_line(profile: str) -> str:
+    return f"re-sent: followups-{profile} was closed"
+
+
 def _section(item: FollowUp) -> str:
     fields = [("when", item.when), ("what", item.what), ("context", item.context)]
     shown = [f"{label}: {value}" for label, value in fields if value]
@@ -108,12 +112,32 @@ class _Run:
         self.failures = 0
         self.fresh: dict[str, list[tuple[Source, FollowUp]]] = {}
         self.where: dict[str, Path] = {}
+        self.inboxes: dict[str, str | Failed | None] = {}
         for source in cfg.followups:
             self.where.setdefault(source.profile, source.path)
 
     def fail(self, line: str) -> None:
         self.lines.append(line)
         self.failures += 1
+
+    def inbox(self, profile: str) -> str | None:
+        if profile not in self.inboxes:
+            title = f"followups-{profile}"
+            try:
+                self.inboxes[profile] = launcher.find_inbox(profile, title)
+            except Failed as error:
+                self.inboxes[profile] = error
+                self.fail(f"{title} {error}")
+        found = self.inboxes[profile]
+        if isinstance(found, Failed):
+            raise found
+        return found
+
+    def session_closed(self, profile: str) -> bool:
+        try:
+            return self.inbox(profile) is None
+        except Failed:
+            return False
 
     def problem(self, line: str, closed: str | None) -> None:
         if closed is None:
@@ -133,7 +157,11 @@ class _Run:
             sent = _sent_at(self.state.get(f"{key}@sent", []))
             if sent is None or now - sent >= window:
                 line = _resent_line(sent)
-                found.append(item._replace(context=f"{item.context}\n{line}" if item.context else line))
+            elif self.cfg.followup_resend_when_closed and self.session_closed(source.profile):
+                line = _closed_line(source.profile)
+            else:
+                continue
+            found.append(item._replace(context=f"{item.context}\n{line}" if item.context else line))
         return found
 
     def collect(self, source: Source) -> None:
@@ -167,7 +195,10 @@ class _Run:
     def deliver(self, profile: str, found: list[tuple[Source, FollowUp]]) -> bool:
         title = f"followups-{profile}"
         try:
-            session = launcher.find_inbox(profile, title)
+            session = self.inbox(profile)
+        except Failed:
+            return True
+        try:
             if self.cfg.followup_dry_run:
                 self.lines.append(would_line(profile, title, session))
                 return True
