@@ -215,6 +215,19 @@ def test_an_error_reply_to_config_get_counts_as_unset(tmp_path):
     assert results["cfg"].frequency_minutes == 20
 
 
+def test_the_follow_up_resend_when_closed_setting_reaches_the_loaded_config(tmp_path):
+    host = Host(tmp_path)
+    host.answer = lambda message: (
+        {"value": True, "revision": 1}
+        if message["params"]["key"] == "followup_resend_when_closed"
+        else {"value": None, "revision": 1}
+    )
+    host.start_reader()
+
+    assert host.runtime.load_config().followup_resend_when_closed is True
+    host.close()
+
+
 STATUS_FILES = {"sweep": "status.json", "followups": "followups-status.json"}
 RUN_NOW = {"jsonrpc": "2.0", "params": {}}
 

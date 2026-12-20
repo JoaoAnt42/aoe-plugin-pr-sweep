@@ -379,3 +379,20 @@ def test_follow_up_prompt_and_dry_run_come_from_the_settings():
 def test_follow_up_resend_days_is_an_int_from_one_to_365_and_falls_back_to_three(settings, expected):
     assert config.load(settings).followup_resend_days == expected
     assert config.Config().followup_resend_days == 3
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, False),
+        ({"followup_resend_when_closed": True}, True),
+        ({"followup_resend_when_closed": False}, False),
+        ({"followup_resend_when_closed": "true"}, False),
+        ({"followup_resend_when_closed": 1}, False),
+        ({"followup_resend_when_closed": None}, False),
+    ],
+    ids=["missing", "on", "off", "string", "int", "null"],
+)
+def test_follow_up_resend_when_closed_is_a_boolean_that_falls_back_to_off(settings, expected):
+    assert config.load(settings).followup_resend_when_closed is expected
+    assert config.Config().followup_resend_when_closed is False
