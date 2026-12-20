@@ -593,3 +593,93 @@ def test_a_source_that_fails_behind_an_open_gate_still_fails_the_run(h):
     h.fake.shell["aws-source"] = (2, "", "boom from source")
     assert h.run_followups() == 1
     assert "aws: boom from source" in h.lines
+
+
+CLOSED = "followups-work was closed"
+
+
+def list_calls(h):
+    return [cmd[-1] for cmd, _ in h.fake.calls if cmd[:3] == ["aoe", "list", "--json"]]
+
+
+@pytest.mark.parametrize("mode", ["open", "gate-closed", "dry-run"])
+def test_with_the_setting_on_a_sent_item_is_due_again_when_its_session_is_gone(h, mode):
+    h.follow_extra["followup_resend_when_closed"] = True
+    h.follow_dry_run = mode == "dry-run"
+    h.add_source("aws", [item("1")], gate="aws-gate" if mode == "gate-closed" else "")
+    if mode == "gate-closed":
+        h.fake.shell["aws-gate"] = (3, "", "")
+    sent = days_ago(1)
+    kept = {**stamped("1"), "aws:1@sent": [sent]}
+    h.write_followups(kept)
+    assert h.run_followups() == 0, h.out
+    if mode == "open":
+        [text] = h.texts(WORK)
+        _, body = fenced(sections(text)["1"])
+        assert f"context: due: now\nre-sent: {CLOSED}" in body
+        [renewed] = h.sent_state()["aws:1@sent"]
+        assert renewed != sent
+        return
+    assert h.fake.delivered == []
+    assert h.sent_state() == kept
+    if mode == "gate-closed":
+        assert "aws: 1 due, held (gate closed: exit 3)" in h.lines
+    else:
+        assert h.lines_with("would open session followups-work") != []
+
+
+@pytest.mark.parametrize("setting", [True, False, None], ids=["on-and-live", "off-and-gone", "default-and-gone"])
+def test_a_sent_item_inside_the_window_is_not_re_sent_unless_the_setting_is_on_and_its_session_is_gone(h, setting):
+    if setting is not None:
+        h.follow_extra["followup_resend_when_closed"] = setting
+    if setting:
+        h.fake.sessions["live"] = live((WORK, "work"))
+    h.add_source("aws", [item("1")])
+    kept = {**stamped("1"), "aws:1@sent": [days_ago(1)]}
+    h.write_followups(kept)
+    assert h.run_followups() == 0, h.out
+    assert "aws: nothing new" in h.lines
+    assert h.fake.delivered == []
+    assert h.all_launches() == []
+    assert h.sent_state() == kept
+    assert list_calls(h) == (["work"] if setting else [])
+
+
+@pytest.mark.parametrize("live_session", [False, True], ids=["opens", "sends"])
+def test_a_run_looks_up_each_profile_once_for_the_closed_check_and_for_delivery(h, live_session):
+    h.follow_extra["followup_resend_when_closed"] = True
+    h.add_source("aws", [item("1"), item("2")], profile="work")
+    h.add_source("db", [item("3"), item("4")], profile="work")
+    h.add_source("home", [item("5")], profile="home")
+    h.write_followups({**stamped("1"), "aws:1@sent": [days_ago(1)]})
+    if live_session:
+        h.fake.sessions["live"] = live((WORK, "work"), (HOME, "home"))
+    assert h.run_followups() == 0, h.out
+    assert len(h.fake.delivered) == 2
+    assert sorted(list_calls(h)) == ["home", "work"]
+
+
+def test_a_failed_lookup_is_one_failure_and_line_and_delivers_nothing_to_that_profile_but_the_others_run(h):
+    h.follow_extra["followup_resend_when_closed"] = True
+    h.add_source("aws", [item("recent"), item("old")], profile="work", gate="aws-gate")
+    h.fake.shell["aws-gate"] = (3, "", "")
+    h.add_source("db", [item("new")], profile="work")
+    h.add_source("home", [item("c1")], profile="home")
+    h.fake.list_fail = {"work"}
+    kept = {
+        **stamped("recent", "old"),
+        "aws:recent@sent": [days_ago(1)],
+        "aws:old@sent": [days_ago(10)],
+    }
+    h.write_followups(kept)
+    assert h.run_followups() == 1
+    assert h.result.failures == 1
+    [line] = [line for line in h.lines if line.startswith(WORK)]
+    assert "boom-reason" in line
+    assert "aws: 1 due, held (gate closed: exit 3)" in h.lines
+    assert list_calls(h).count("work") == 1
+    assert [title for title, _ in h.fake.delivered] == [HOME]
+    assert [launch.title for launch in h.fake.launch_log] == [HOME]
+    state = h.sent_state()
+    assert {key: value for key, value in state.items() if key.startswith("aws:")} == kept
+    assert sorted(key for key in state if not key.startswith("aws:")) == ["home:c1", "home:c1@sent"]

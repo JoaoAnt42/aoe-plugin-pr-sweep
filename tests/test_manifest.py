@@ -75,3 +75,20 @@ def test_the_manifest_declares_gitlab_hosts_as_a_string_list_defaulting_to_gitla
     assert SETTINGS["gitlab_hosts"]["type"] == "string_list"
     assert SETTINGS["gitlab_hosts"]["default"] == ["gitlab.com"]
     assert "gitlab_hosts" in worker.SETTING_KEYS
+
+
+def test_the_manifest_declares_follow_up_resend_when_closed_as_an_off_bool_the_worker_reads():
+    assert SETTINGS["followup_resend_when_closed"]["type"] == "bool"
+    assert SETTINGS["followup_resend_when_closed"]["default"] is False
+    assert "followup_resend_when_closed" in worker.SETTING_KEYS
+
+
+GUIDE = (Path(__file__).resolve().parent.parent / "docs" / "guide.md").read_text()
+
+
+def test_the_guide_lists_follow_up_resend_when_closed_off_by_default_and_names_the_rule_in_what_is_sent():
+    rows = [line for line in GUIDE.splitlines() if line.startswith("| `followup_resend_when_closed` |")]
+    assert len(rows) == 1
+    assert rows[0].split("|")[2].strip() == "off"
+    section = GUIDE.split("### What is sent, and when")[1].split("\n## ")[0].split("\n### ")[0]
+    assert "followup_resend_when_closed" in section
