@@ -599,7 +599,7 @@ CLOSED = "followups-work was closed"
 
 
 def list_calls(h):
-    return [cmd[-1] for cmd, _ in h.fake.calls if cmd[:3] == ["aoe", "list", "--json"]]
+    return [cmd[-1] for cmd in h.commands(lambda cmd: cmd[:3] == ["aoe", "list", "--json"])]
 
 
 def lookups_before_launch(h):
@@ -694,3 +694,53 @@ def test_a_failed_lookup_is_one_failure_and_line_and_delivers_nothing_to_that_pr
     state = h.sent_state()
     assert {key: value for key, value in state.items() if key.startswith("aws:")} == kept
     assert sorted(key for key in state if not key.startswith("aws:")) == ["home:c1", "home:c1@sent"]
+
+
+def test_a_held_re_send_goes_into_the_session_a_sibling_source_opened_once_its_gate_opens(h):
+    h.follow_extra["followup_resend_when_closed"] = True
+    h.add_source("aws", [item("1")], profile="work", gate="aws-gate")
+    h.fake.shell["aws-gate"] = (3, "", "")
+    h.add_source("tasks", [item("t1")], profile="work")
+    kept = {**stamped("1"), "aws:1@sent": [days_ago(1)], "aws:1@session": ["s-gone"]}
+    h.write_followups(kept)
+    assert h.run_followups() == 0, h.out
+    assert "aws: 1 due, held (gate closed: exit 3)" in h.lines
+    assert [launch.title for launch in h.fake.launch_log] == [WORK]
+    h.fake.shell["aws-gate"] = (0, "", "")
+    assert h.run_followups() == 0, h.out
+    assert [launch.title for launch in h.fake.launch_log] == [WORK]
+    assert len(h.texts(WORK)) == 2
+    resent = h.texts(WORK)[1]
+    _, body = fenced(sections(resent)["1"])
+    assert f"re-sent: {CLOSED}" in body
+    assert "t1" not in sections(resent)
+
+
+def test_a_sent_item_whose_recorded_session_is_the_live_one_is_not_re_sent_inside_the_window(h):
+    h.follow_extra["followup_resend_when_closed"] = True
+    h.fake.sessions["live"] = live((WORK, "work"))
+    h.add_source("aws", [item("1")])
+    kept = {**stamped("1"), "aws:1@sent": [days_ago(1)], "aws:1@session": ["s-work"]}
+    h.write_followups(kept)
+    assert h.run_followups() == 0, h.out
+    assert "aws: nothing new" in h.lines
+    assert h.fake.delivered == []
+    assert h.sent_state() == kept
+
+
+@pytest.mark.parametrize(
+    ("how", "recorded"),
+    [("send", ["s-work"]), ("launch", ["new-followups-work"]), ("launch-unfound", None)],
+)
+def test_a_delivery_records_the_session_it_went_into_next_to_its_sent_time(h, how, recorded):
+    h.follow_extra["followup_resend_when_closed"] = True
+    h.add_source("aws", [item("1")])
+    if how == "send":
+        h.fake.sessions["live"] = live((WORK, "work"))
+    if how == "launch-unfound":
+        h.fake.list_result = (0, "[]", "")
+    assert h.run_followups() == 0, h.out
+    state = h.sent_state()
+    assert len(h.fake.delivered) == 1
+    assert state.get("aws:1@session") == recorded
+    assert "aws:1@sent" in state
