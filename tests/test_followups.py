@@ -693,7 +693,7 @@ def test_a_failed_lookup_is_one_failure_and_line_and_delivers_nothing_to_that_pr
     assert [launch.title for launch in h.fake.launch_log] == [HOME]
     state = h.sent_state()
     assert {key: value for key, value in state.items() if key.startswith("aws:")} == kept
-    assert sorted(key for key in state if not key.startswith("aws:")) == ["home:c1", "home:c1@sent"]
+    assert sorted(key for key in state if not key.startswith("aws:")) == ["home:c1", "home:c1@sent", "home:c1@session"]
 
 
 def test_a_held_re_send_goes_into_the_session_a_sibling_source_opened_once_its_gate_opens(h):
