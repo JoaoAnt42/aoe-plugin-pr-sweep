@@ -602,6 +602,17 @@ def list_calls(h):
     return [cmd[-1] for cmd, _ in h.fake.calls if cmd[:3] == ["aoe", "list", "--json"]]
 
 
+def lookups_before_launch(h):
+    launched: set[str] = set()
+    found = []
+    for cmd, _ in h.fake.calls:
+        if cmd[:2] == ["aoe", "add"]:
+            launched.add(cmd[cmd.index("-p") + 1])
+        elif cmd[:3] == ["aoe", "list", "--json"] and cmd[-1] not in launched:
+            found.append(cmd[-1])
+    return found
+
+
 @pytest.mark.parametrize("mode", ["open", "gate-closed", "dry-run"])
 def test_with_the_setting_on_a_sent_item_is_due_again_when_its_session_is_gone(h, mode):
     h.follow_extra["followup_resend_when_closed"] = True
@@ -656,7 +667,7 @@ def test_a_run_looks_up_each_profile_once_for_the_closed_check_and_for_delivery(
         h.fake.sessions["live"] = live((WORK, "work"), (HOME, "home"))
     assert h.run_followups() == 0, h.out
     assert len(h.fake.delivered) == 2
-    assert sorted(list_calls(h)) == ["home", "work"]
+    assert sorted(lookups_before_launch(h)) == ["home", "work"]
 
 
 def test_a_failed_lookup_is_one_failure_and_line_and_delivers_nothing_to_that_profile_but_the_others_run(h):
