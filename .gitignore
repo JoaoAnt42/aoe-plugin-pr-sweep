@@ -25,3 +25,5 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+docs/media/demo/*.mp4
+docs/media/demo/still_*.png

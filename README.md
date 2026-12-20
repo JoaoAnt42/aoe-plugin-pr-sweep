@@ -18,9 +18,11 @@ Every run it does this for each repository you list:
 
 ## See it
 
-https://github.com/user-attachments/assets/ceb8526b-efc3-4df6-86fc-04c16b547a54
+VIDEO_URL
 
-The video is an illustration of a run, with made-up repositories, not a recording of a real one. The [slides](docs/media/pr-sweep-slides.pdf) go through it in more detail.
+The video is an illustration of a run, with made-up repositories, not a recording of a real one. It shows PR Sweep 0.8.0 and was made on 2026-12-20. The [slides](docs/media/pr-sweep-slides.pdf) go through it in more detail.
+
+Music: ["Five Armies"](https://incompetech.com/music/royalty-free/mp3-royaltyfree/Five%20Armies.mp3) by Kevin MacLeod ([incompetech.com](https://incompetech.com)), licensed under [Creative Commons: By Attribution 4.0](https://creativecommons.org/licenses/by/4.0/). Trimmed, faded and loudness-normalised for the video.
 
 ## Requirements
 

@@ -440,3 +440,9 @@ uv run mypy src
 ```
 
 The tests use fake `gh`, `az`, `git` and `aoe` commands. They need no network and no aoe install.
+
+The README video is rendered from `docs/media/demo/` with Playwright and ffmpeg, and needs the Fira Sans and JetBrains Mono fonts installed. `render.py` writes `pr-sweep-demo.mp4` next to it. `CHROME=<path>` points it at a local Chrome when Playwright has no browser installed, and `MUSIC=<path>` adds the soundtrack, [Five Armies](https://incompetech.com/music/royalty-free/mp3-royaltyfree/Five%20Armies.mp3):
+
+```bash
+uv run --with playwright python docs/media/demo/render.py
+```
