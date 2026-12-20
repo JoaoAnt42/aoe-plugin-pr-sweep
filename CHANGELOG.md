@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.7.0...v0.8.0) (2026-12-20)
+
+
+### Features
+
+* re-send follow-ups when the session they went into was archived ([#46](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/46)) ([1e9ab0b](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/1e9ab0be7a750a3b06a1489b5cd7614799fb728c))
+
 ## [0.7.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.6.0...v0.7.0) (2026-12-19)
 
 
