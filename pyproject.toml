@@ -58,6 +58,7 @@ fixable = ["ALL"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/pr_sweep/errors.py" = ["N818"]
+"docs/media/demo/*.py" = ["INP001", "S603", "S607", "T201"]
 "tests/**" = [
     "S101", "ANN", "INP001", "D", "S603", "PLR2004",
     "ARG001", "ARG002", "ARG005",
