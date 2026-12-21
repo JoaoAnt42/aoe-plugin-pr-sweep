@@ -3251,7 +3251,9 @@ def test_azure_devops_prs_skipped_before_the_threads_are_read_get_no_threads_cal
     assert h.run() == 0, h.out
     asked = [
         int(re.search(r"pullRequestId=(\d+)", " ".join(cmd)).group(1))
-        for cmd in h.commands(lambda cmd: cmd[:3] == ["az", "devops", "invoke"])
+        for cmd in h.commands(
+            lambda cmd: cmd[:3] == ["az", "devops", "invoke"] and "pullRequestThreads" in " ".join(cmd)
+        )
     ]
     assert asked == [10]
     for number, why in skipped.items():
@@ -3389,6 +3391,112 @@ def test_azure_devops_threads_that_are_not_waiting_on_the_author_leave_the_routi
     ]
     assert h.route_lines(shop_url(6)) == [f"{shop_url(6)} skip: waiting on the author"]
     assert [key for key in h.snapshot() if key.startswith("review-held:")] == [f"review-held:{shop_url(6)}"]
+
+
+OLD_COMMIT = "2026-12-01T10:00:00Z"
+PUSHED_HEAD = "cd" * 20
+
+
+def pushed(node, committed=HEAD_DATE):
+    node["headRefOid"] = PUSHED_HEAD
+    node["commits"]["nodes"][0]["commit"]["committedDate"] = committed
+    return node
+
+
+@pytest.mark.parametrize("dry", [True, False], ids=["dry run", "run"])
+def test_a_github_pr_whose_newest_commit_is_past_the_cutoff_is_skipped_and_one_inside_it_is_reviewed(h, dry):
+    old, young = pr_url("acme/revs", 1), pr_url("acme/revs", 2)
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, committed=OLD_COMMIT), review_node(2)])
+    assert h.run(dry=dry) == 0, h.out
+    assert h.route_lines(old) == [f"{old} skip: older than 7 days"]
+    if dry:
+        assert len(h.lines_with("would")) == 1, h.out
+        assert h.all_launches() == []
+        assert not h.state.exists()
+        return
+    assert urls_in(h.fake.kickoffs["review-revs"]) == [f"Review {young} in acme/revs."]
+    assert h.snapshot() == {f"review:{young}": [head_of(2)]}
+    assert old not in h.inbox()
+
+
+def test_a_skipped_github_pr_is_reviewed_on_the_run_after_it_gets_a_new_commit(h):
+    url = pr_url("acme/revs", 1)
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, committed=OLD_COMMIT)])
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} skip: older than 7 days"]
+    assert h.all_launches() == []
+    h.fake.review_search["acme/revs"] = search_answer([pushed(review_node(1, committed=OLD_COMMIT))])
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["review-revs"]
+    assert urls_in(h.fake.kickoffs["review-revs"]) == [f"Review {url} in acme/revs."]
+    assert h.snapshot() == {f"review:{url}": [PUSHED_HEAD]}
+
+
+@pytest.mark.parametrize("answer", [None, (False, ACCOUNT, "rev-a")], ids=["no reply", "the author replied"])
+def test_an_old_github_pr_waiting_on_the_author_stays_out_until_a_push_and_then_follows_the_held_rule(h, answer):
+    url = pr_url("acme/revs", 1)
+    unanswered = (False, ACCOUNT, ACCOUNT)
+    h.add_repo("acme/revs", review_only=True, review_prs=[github_held_review(unanswered, committed=OLD_COMMIT)])
+    start = {f"review-held:{url}": [], "unrelated": ["x"]}
+    h.write_state(start)
+    assert h.run() == 0, h.out
+    assert h.route_lines(url) == [f"{url} skip: older than 7 days"]
+    assert h.all_launches() == []
+    assert h.snapshot() == start
+    h.fake.review_search["acme/revs"] = search_answer([pushed(github_held_review(answer or unanswered))])
+    assert h.run() == 0, h.out
+    if answer is None:
+        assert h.route_lines(url) == [f"{url} skip: waiting on the author"]
+        assert h.all_launches() == []
+        assert h.snapshot() == start
+        return
+    assert titles(h.adds()) == ["review-revs"]
+    assert urls_in(h.fake.kickoffs["review-revs"]) == [f"Review {url} in acme/revs."]
+    assert h.snapshot() == {f"review:{url}": [PUSHED_HEAD], "unrelated": ["x"]}
+
+
+def test_a_review_max_age_of_0_reviews_github_prs_of_any_age(h):
+    h.extra["review_max_age_days"] = 0
+    h.add_repo(
+        "acme/revs", review_only=True, review_prs=[review_node(1, committed="2026-06-01T10:00:00Z"), review_node(2)]
+    )
+    assert h.run() == 0, h.out
+    assert h.lines_with("skip: older than") == []
+    assert urls_in(h.fake.kickoffs["review-revs"]) == [f"Review {pr_url('acme/revs', n)} in acme/revs." for n in (1, 2)]
+
+
+def test_my_old_github_prs_still_get_receive_sessions_while_an_old_pr_of_someone_else_is_skipped(h):
+    mine = [
+        pr_node(1, rollup="FAILURE", committed=OLD_COMMIT),
+        ready_pr(2, mergeable="CONFLICTING", committed=OLD_COMMIT),
+        pr_node(3, threads=[("t1", False)], committed=OLD_COMMIT),
+    ]
+    h.add_repo("acme/revs", prs=mine, review_prs=[review_node(4, committed=OLD_COMMIT)])
+    h.fake.sessions["work"] = [pr_session(h, f"s-{n}", n, "revs") for n in (1, 2, 3)]
+    assert h.run() == 0, h.out
+    theirs = pr_url("acme/revs", 4)
+    assert h.route_lines(theirs) == [f"{theirs} skip: older than 7 days"]
+    assert sorted(send[4] for send in h.sends()) == ["s-1", "s-2", "s-3"]
+
+
+def old_and_young_gitlab(h):
+    h.add_gitlab("acme/revs", review_only=True, review_prs=[glab_review(1, committed=OLD_COMMIT), glab_review(2)])
+    return glab_url("acme/revs", 1), glab_url("acme/revs", 2), "acme/revs", "review-revs"
+
+
+def old_and_young_azure_devops(h):
+    h.add_shop(review_only=True, review_prs=[ado_review(1, committed=OLD_COMMIT), ado_review(2)])
+    return shop_url(1), shop_url(2), SHOP_NAME, f"review-{SHOP_REPO}"
+
+
+@pytest.mark.parametrize("add", [old_and_young_gitlab, old_and_young_azure_devops], ids=["gitlab", "azure devops"])
+def test_an_old_gitlab_or_azure_devops_pr_is_skipped_and_a_young_one_reviewed(h, add):
+    old, young, name, title = add(h)
+    assert h.run() == 0, h.out
+    assert h.route_lines(old) == [f"{old} skip: older than 7 days"]
+    assert titles(h.adds()) == [title]
+    assert urls_in(h.fake.kickoffs[title]) == [f"Review {young} in {name}."]
+    assert f"review:{old}" not in h.snapshot()
 
 
 def test_the_tests_and_sources_name_no_real_org_repo_or_person():

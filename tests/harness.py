@@ -16,7 +16,7 @@ from pr_sweep.config import Config, Repo
 from pr_sweep.providers import ado, github, gitlab
 
 GH = "/usr/bin/gh"
-NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
 HEAD_DATE = "2026-12-10T10:00:00Z"
 BEFORE = "2026-12-10T09:00:00Z"
 AFTER = "2026-12-10T11:00:00Z"
@@ -50,6 +50,12 @@ FORK_PATH = "rev-b/widgets"
 
 class Bot(str):
     pass
+
+
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz)
 
 
 class Strict(dict):
@@ -1049,6 +1055,7 @@ class Harness:
         with ExitStack() as stack:
             for module in (config, github, ado, gitlab, launcher, sweep):
                 stack.enter_context(mock.patch.object(module, "run", self.fake.run, create=True))
+            stack.enter_context(mock.patch.object(sweep, "datetime", Clock, create=True))
             stack.enter_context(mock.patch("time.sleep"))
             stack.enter_context(mock.patch.dict(os.environ))
             os.environ.pop("AZURE_CONFIG_DIR", None)
