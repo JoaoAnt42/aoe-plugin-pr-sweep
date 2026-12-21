@@ -228,7 +228,7 @@ def test_ignore_logins_are_globs_and_default_to_bot_suffix(h):
 
 def test_ignore_checks_decide_ready_pending_and_none_for_approved_prs(h):
     cancelled = check_run("Tessl Verify", conclusion="CANCELLED")
-    h.ignore_checks = ["Tessl Verify"]
+    h.extra["ignore_checks"] = ["Tessl Verify"]
     h.add_repo(
         prs=[
             pr_node(1, decision="APPROVED", rollup="FAILURE", checks=[cancelled, check_run("build")]),

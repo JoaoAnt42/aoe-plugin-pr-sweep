@@ -99,3 +99,6 @@ def test_the_guide_lists_ignore_checks_empty_by_default_and_for_github_only():
     assert len(rows) == 1
     assert rows[0].split("|")[2].strip() == "empty"
     assert "GitHub only" in rows[0]
+    [paragraph] = [line for line in GUIDE.splitlines() if line.startswith("`ignore_checks` entries")]
+    assert "`[` and `]` literal" in paragraph
+    assert "more than 100 checks isn't filtered" in paragraph

@@ -871,7 +871,6 @@ class Harness:
         self.inbox_mode = "overall"
         self.inbox_profile = "default"
         self.gate = ""
-        self.ignore_checks = []
         self.config_lines = []
         self.partial_profiles = set()
         self.extra = {
@@ -884,7 +883,7 @@ class Harness:
         self.out = ""
 
     def config(self, dry_run=False):
-        cfg = Config(
+        return Config(
             repos=list(self.repos),
             lines=list(self.config_lines),
             partial_profiles=set(self.partial_profiles),
@@ -895,8 +894,6 @@ class Harness:
             gate=self.gate,
             **self.extra,
         )
-        cfg.ignore_checks = list(self.ignore_checks)
-        return cfg
 
     def checkout(self, where, remote):
         where.mkdir(parents=True)

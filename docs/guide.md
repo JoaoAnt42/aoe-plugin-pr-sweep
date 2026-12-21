@@ -65,7 +65,7 @@ The host, the Azure DevOps organization, the GitLab host and the project come fr
 
 `ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`. On GitHub, GraphQL returns GitHub App logins with no `[bot]` suffix (`coderabbitai`, not `coderabbitai[bot]`), so `*[bot]` doesn't match their comments. List those apps by their plain login.
 
-`ignore_checks` entries are globs on a check's name, matched like `ignore_logins`: case-insensitive, with `[` and `]` literal. It applies to GitHub only. An ignored check counts neither as failed nor as running, so a cancelled `Tessl Verify` no longer turns a PR red. A PR whose checks are all ignored waits with `checks none`. A PR with more than 100 checks isn't filtered. Each non-green PR costs one more `gh` call per run when the setting is on.
+`ignore_checks` entries are globs on a check's name, matched like `ignore_logins`: case-insensitive, with `[` and `]` literal. For a GitHub Actions check that's the job name alone: `build`, not the `CI / build` the PR page shows. It applies to GitHub only. An ignored check counts neither as failed nor as running, so a cancelled `Tessl Verify` no longer turns a PR red. A PR whose checks are all ignored waits with `checks none`. A PR with more than 100 checks isn't filtered. Each non-green PR costs one more `gh` call per run when the setting is on.
 
 ### Bot review threads
 

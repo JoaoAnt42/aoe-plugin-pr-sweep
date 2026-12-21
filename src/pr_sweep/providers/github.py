@@ -188,22 +188,16 @@ def read_threads(ids: list[str], cfg: Config, token: str, account: str) -> list[
 
 
 def check_of(node: Any) -> tuple[str, str]:
-    kind = typed(node, str, "__typename")
-    if kind == "CheckRun":
+    if typed(node, str, "__typename") == "CheckRun":
         name = typed(node, str, "name")
         if typed(node, str, "status") != "COMPLETED":
             return name, "PENDING"
         return name, CHECK_ROLLUPS.get(typed(node, str, "conclusion"), "PENDING")
-    if kind == "StatusContext":
-        return typed(node, str, "context"), CHECK_ROLLUPS.get(typed(node, str, "state"), "PENDING")
-    raise Failed(f"a check has the unknown type {kind}")
+    return typed(node, str, "context"), CHECK_ROLLUPS.get(typed(node, str, "state"), "PENDING")
 
 
 def rollup_without_ignored(commit_id: str, state: str, cfg: Config, token: str) -> str | None:
-    rollup = graphql(cfg, token, CHECKS_QUERY, id=commit_id)["node"]["statusCheckRollup"]
-    if rollup is None:
-        return state
-    contexts = rollup["contexts"]
+    contexts = graphql(cfg, token, CHECKS_QUERY, id=commit_id)["node"]["statusCheckRollup"]["contexts"]
     if typed(contexts, bool, "pageInfo", "hasNextPage"):
         return state
     checks = [check_of(node) for node in typed(contexts, list, "nodes")]

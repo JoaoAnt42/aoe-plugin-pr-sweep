@@ -440,6 +440,13 @@ ROLLUP_CASES = {
         "SUCCESS",
         1,
     ),
+    "an entry with literal brackets": (
+        ["e2e [1/*]"],
+        "FAILURE",
+        [check_run("e2e [1/4]", conclusion="FAILURE"), BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
     "two ignored checks with the same name": (
         [TESSL],
         "FAILURE",
@@ -466,6 +473,24 @@ ROLLUP_CASES = {
         "FAILURE",
         [TESSL_CANCELLED, check_run("lint", conclusion="CANCELLED")],
         "FAILURE",
+        1,
+    ),
+    **{
+        f"a {conclusion} check that is not ignored": (
+            [TESSL],
+            "FAILURE",
+            [TESSL_CANCELLED, check_run("lint", conclusion=conclusion)],
+            "FAILURE",
+            1,
+        )
+        for conclusion in ("TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
+    },
+    "a stale check run": ([TESSL], "FAILURE", [TESSL_CANCELLED, check_run("lint", conclusion="STALE")], "PENDING", 1),
+    "a pending commit status": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, commit_status("ci/legacy", "PENDING")],
+        "PENDING",
         1,
     ),
     "neutral and skipped checks count as passed": (
@@ -567,6 +592,8 @@ def without(node, key):
 BROKEN_ANSWERS = {
     "no check list": {"data": {"node": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}}}}}},
     "check list of the wrong type": checks_answer("build"),
+    "no rollup": {"data": {"node": {"statusCheckRollup": None}}},
+    "check of an unknown type": [{**BUILD_PASSED, "__typename": "Other"}],
     "check run without a name": [without(BUILD_PASSED, "name")],
     "check run name of the wrong type": [{**BUILD_PASSED, "name": 5}],
     "check run without a status": [without(BUILD_PASSED, "status")],
@@ -596,6 +623,18 @@ def test_a_bad_checks_answer_fails_only_that_pr(gh, repo, broken):
     assert failures[0].startswith(pr_url(WIDGETS, 1) + ": ")
     assert failures[0].removeprefix(pr_url(WIDGETS, 1) + ": ").strip()
     assert drafts == []
+
+
+def test_a_mistyped_commit_id_fails_that_pr_before_any_checks_lookup(gh, repo):
+    bad = pr_node(1, rollup="FAILURE", checks=[TESSL_CANCELLED])
+    bad["commits"]["nodes"][0]["commit"]["id"] = 5
+    gh.answer = search_answer([bad, pr_node(2)])
+
+    prs, failures, _ = github.list_mine(repo, ignoring([TESSL]), TOKEN)
+
+    assert [pr.url for pr in prs] == [pr_url(WIDGETS, 2)]
+    assert [failure.startswith(pr_url(WIDGETS, 1) + ": ") for failure in failures] == [True]
+    assert gh.check_lookups() == []
 
 
 def test_list_others_returns_reviews_with_the_reason_to_skip(gh, repo):
