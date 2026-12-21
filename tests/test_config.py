@@ -396,3 +396,16 @@ def test_follow_up_resend_days_is_an_int_from_one_to_365_and_falls_back_to_three
 def test_follow_up_resend_when_closed_is_a_boolean_that_falls_back_to_off(settings, expected):
     assert config.load(settings).followup_resend_when_closed is expected
     assert config.Config().followup_resend_when_closed is False
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, []),
+        ({"ignore_checks": "Tessl Verify"}, []),
+        ({"ignore_checks": ["Tessl Verify", "  lint* ", "", "   ", 5, None, ["x"]]}, ["Tessl Verify", "lint*"]),
+    ],
+    ids=["missing", "not a list", "blank and non-string entries dropped"],
+)
+def test_ignore_checks_is_a_list_of_stripped_strings_empty_by_default(settings, expected):
+    assert config.load(settings).ignore_checks == expected

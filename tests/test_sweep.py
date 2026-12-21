@@ -39,6 +39,7 @@ from harness import (
     ado_review,
     ado_sha,
     asks,
+    check_run,
     comment,
     comment_on,
     done,
@@ -223,6 +224,31 @@ def test_ignore_logins_are_globs_and_default_to_bot_suffix(h):
     assert state.get(pr_url(WIDGETS, 3)) == ["c-scan"]
     assert pr_url(WIDGETS, 2) not in state
     assert [cmd[4] for cmd in h.sends()] == ["s-1", "s-3"]
+
+
+def test_ignore_checks_decide_ready_pending_and_none_for_approved_prs(h):
+    cancelled = check_run("Tessl Verify", conclusion="CANCELLED")
+    h.ignore_checks = ["Tessl Verify"]
+    h.add_repo(
+        prs=[
+            pr_node(1, decision="APPROVED", rollup="FAILURE", checks=[cancelled, check_run("build")]),
+            pr_node(
+                2,
+                decision="APPROVED",
+                rollup="FAILURE",
+                checks=[cancelled, check_run("build", status="QUEUED", conclusion=None)],
+            ),
+            pr_node(3, decision="APPROVED", rollup="FAILURE", checks=[cancelled]),
+        ]
+    )
+
+    assert h.run(dry=True) == 0, h.out
+
+    url = lambda n: pr_url(WIDGETS, n)
+    assert h.route_lines(url(1)) == [f"{url(1)} ready"]
+    assert h.route_lines(url(2)) == [f"{url(2)} wait: checks pending"]
+    assert h.route_lines(url(3)) == [f"{url(3)} wait: checks none"]
+    assert len(h.fake.check_lookups) == 3
 
 
 def test_dry_run_prints_routes_and_changes_nothing(h):

@@ -96,6 +96,18 @@ def thread_entry(thread):
     return {"id": thread_id, "isResolved": resolved, "_lookup": thread_lookup(rest[0] if rest else ["rev-a"])}
 
 
+def commit_id_of(repo, number):
+    return f"C_{repo}#{number}"
+
+
+def checks_answer(nodes, more=False):
+    return {"data": {"node": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}}}}}
+
+
+def check_run(name, status="COMPLETED", conclusion="SUCCESS"):
+    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
+
+
 def pr_node(
     number,
     repo=WIDGETS,
@@ -105,6 +117,7 @@ def pr_node(
     branch=None,
     committed=HEAD_DATE,
     rollup=None,
+    checks=None,
     threads=(),
     comments=(),
     reviews=(),
@@ -127,8 +140,10 @@ def pr_node(
             "nodes": [
                 {
                     "commit": {
+                        "id": commit_id_of(repo, number),
                         "committedDate": committed,
                         "statusCheckRollup": None if rollup is None else {"state": rollup},
+                        "_checks": checks_answer(checks) if isinstance(checks, list) else checks,
                     }
                 }
             ]
@@ -432,6 +447,7 @@ class Fake:
         self.review_graphql = []
         self.graphql = []
         self.lookups = []
+        self.check_lookups = []
         self.sessions = {}
         self.worktrees = {}
         self.add_rc = 0
@@ -497,10 +513,12 @@ class Fake:
         if cmd[:4] == [GH, "auth", "token", "-u"] and len(cmd) == 5:
             token = self.tokens.get(cmd[4])
             return done(0, token + "\n") if token else done(1, "", "no token for " + cmd[4])
-        if cmd[:3] == [GH, "api", "graphql"] and "node(id:" in " ".join(cmd):
+        joined = " ".join(cmd)
+        if cmd[:3] == [GH, "api", "graphql"] and "node(id:" in joined and "statusCheckRollup" in joined:
+            return self.checks_lookup(cmd)
+        if cmd[:3] == [GH, "api", "graphql"] and "node(id:" in joined:
             return self.review_threads(cmd)
         if cmd[:3] == [GH, "api", "graphql"]:
-            joined = " ".join(cmd)
             if "nodes(ids" in joined:
                 return self.thread_lookup(joined, env)
             asked = re.search(r"repo:([^\s\"\\]+) is:pr is:open -author:([^\s\"\\]+)", joined)
@@ -543,6 +561,19 @@ class Fake:
             return self.git(cmd, env)
         self.unexpected.append(cmd)
         return done(127, "", "unexpected command")
+
+    def checks_lookup(self, cmd):
+        commit_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
+        self.check_lookups.append(commit_id)
+        [commit] = [
+            node["commits"]["nodes"][0]["commit"]
+            for answer in self.search.values()
+            if isinstance(answer, dict)
+            for node in answer["data"]["search"]["nodes"]
+            if node["commits"]["nodes"][0]["commit"]["id"] == commit_id
+        ]
+        assert commit["_checks"] is not None
+        return done(0, json.dumps(commit["_checks"]))
 
     def review_threads(self, cmd):
         pr_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
@@ -840,6 +871,7 @@ class Harness:
         self.inbox_mode = "overall"
         self.inbox_profile = "default"
         self.gate = ""
+        self.ignore_checks = []
         self.config_lines = []
         self.partial_profiles = set()
         self.extra = {
@@ -852,7 +884,7 @@ class Harness:
         self.out = ""
 
     def config(self, dry_run=False):
-        return Config(
+        cfg = Config(
             repos=list(self.repos),
             lines=list(self.config_lines),
             partial_profiles=set(self.partial_profiles),
@@ -863,6 +895,8 @@ class Harness:
             gate=self.gate,
             **self.extra,
         )
+        cfg.ignore_checks = list(self.ignore_checks)
+        return cfg
 
     def checkout(self, where, remote):
         where.mkdir(parents=True)
