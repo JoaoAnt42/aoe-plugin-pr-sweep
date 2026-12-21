@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -13,6 +14,7 @@ from pr_sweep.providers import (
     moment,
     parse_json,
     reason,
+    stale_skip,
     thread_of,
     typed,
     unexpected,
@@ -237,7 +239,11 @@ def waits_on_author(repo: Repo, user: str, number: int) -> bool:
     return False
 
 
-def read_gitlab_review(repo: Repo, cfg: Config, user: str, node: Any) -> Review:
+def commit_date(repo: Repo, sha: str) -> datetime:
+    return moment(glab_json(repo, project_endpoint(repo, f"repository/commits/{sha}")), "committed_date")
+
+
+def read_gitlab_review(repo: Repo, cfg: Config, user: str, node: Any, cutoff: datetime | None = None) -> Review:
     url, number = typed(node, str, "web_url"), typed(node, int, "iid")
     sha, draft = typed(node, str, "sha"), typed(node, bool, "draft")
     forked = source_of(node) != typed(node, int, "target_project_id")
@@ -245,6 +251,8 @@ def read_gitlab_review(repo: Repo, cfg: Config, user: str, node: Any) -> Review:
         why = "draft"
     elif note_is_bot(node, cfg):
         why = "bot"
+    elif stale := stale_skip(cfg, cutoff, lambda: commit_date(repo, sha)):
+        why = stale
     elif approved_by_me(repo, user, number):
         why = "approved by me"
     elif forked:
@@ -256,7 +264,7 @@ def read_gitlab_review(repo: Repo, cfg: Config, user: str, node: Any) -> Review:
     return Review(url, sha, why)
 
 
-def list_others(repo: Repo, cfg: Config, user: str) -> tuple[list[Review], list[str]]:
+def list_others(repo: Repo, cfg: Config, user: str, cutoff: datetime | None = None) -> tuple[list[Review], list[str]]:
     listed = read_gitlab(repo, f"not[author_username]={quote(user, safe='')}")
-    reviews, failures, _ = collect(listed, mr_url, lambda node, _: read_gitlab_review(repo, cfg, user, node))
+    reviews, failures, _ = collect(listed, mr_url, lambda node, _: read_gitlab_review(repo, cfg, user, node, cutoff))
     return reviews, failures

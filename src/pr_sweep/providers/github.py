@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 from typing import Any
 
 from pr_sweep.config import Config, Repo
@@ -13,6 +14,7 @@ from pr_sweep.providers import (
     one_line,
     parse_json,
     reason,
+    stale_skip,
     thread_of,
     typed,
     unexpected,
@@ -77,6 +79,7 @@ query($q: String!) {
       ... on PullRequest {
         id url isDraft headRefOid
         author { login __typename }
+        commits(last: 1) { nodes { commit { committedDate } } }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
       }
     }
@@ -332,17 +335,7 @@ def held_by_me(threads: Any, account: str) -> bool:
     return any(not resolved and first == last == mine for resolved, first, last in read)
 
 
-def review_skip(
-    account: str,
-    draft: bool,  # noqa: FBT001
-    bot: bool,  # noqa: FBT001
-    votes: list[tuple[str, str, str | None]],
-    sha: str,
-) -> str | None:
-    if draft:
-        return "draft"
-    if bot:
-        return "bot"
+def vote_skip(account: str, votes: list[tuple[str, str, str | None]], sha: str) -> str | None:
     if any(login.lower() == account.lower() and state in ("APPROVED", "DISMISSED") for login, state, _ in votes):
         return "approved by me"
     if waiting_on_author(votes, account, sha):
@@ -352,7 +345,11 @@ def review_skip(
     return None
 
 
-def read_review(repo: Repo, cfg: Config, token: str, node: Any) -> Review:
+def commit_date(node: Any) -> datetime:
+    return moment(node["commits"]["nodes"][0]["commit"], "committedDate")
+
+
+def read_review(repo: Repo, cfg: Config, token: str, node: Any, cutoff: datetime | None = None) -> Review:
     draft, url, sha = typed(node, bool, "isDraft"), typed(node, str, "url"), typed(node, str, "headRefOid")
     author = node["author"]
     login, typename = (
@@ -364,7 +361,13 @@ def read_review(repo: Repo, cfg: Config, token: str, node: Any) -> Review:
         )
     )
     votes = review_votes(node)
-    skip = review_skip(repo.gh_account, draft, typename == "Bot" or is_bot(login, cfg.ignore_logins), votes, sha)
+    skip: str | None
+    if draft:
+        skip = "draft"
+    elif typename == "Bot" or is_bot(login, cfg.ignore_logins):
+        skip = "bot"
+    else:
+        skip = stale_skip(cfg, cutoff, lambda: commit_date(node)) or vote_skip(repo.gh_account, votes, sha)
     if skip in (None, "reviewed by me on this head") and held_by_me(
         review_threads(cfg, token, typed(node, str, "id")), repo.gh_account
     ):
@@ -372,7 +375,7 @@ def read_review(repo: Repo, cfg: Config, token: str, node: Any) -> Review:
     return Review(url, sha, skip)
 
 
-def list_others(repo: Repo, cfg: Config, token: str) -> tuple[list[Review], list[str]]:
+def list_others(repo: Repo, cfg: Config, token: str, cutoff: datetime | None = None) -> tuple[list[Review], list[str]]:
     nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:", token)
-    reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, token, node))
+    reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, token, node, cutoff))
     return reviews, failures
