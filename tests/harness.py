@@ -487,7 +487,6 @@ class Fake:
         self.az_review_prs = {}
         self.az_policies = {}
         self.az_threads = {}
-        self.az_commits = {}
         self.az_calls = []
         self.glab_users = {}
         self.glab_mrs = {}
@@ -679,19 +678,17 @@ class Fake:
             answer = self.az_threads.get(int(found.group(1)) if found else 0, threads_answer())
         elif cmd[:3] == ["az", "devops", "invoke"] and option(cmd, "--resource") == "commits":
             commit_id = next(part.removeprefix("commitId=") for part in cmd if part.startswith("commitId="))
-            answer = self.az_commits.get(commit_id)
-            if answer is None:
-                listed = [*self.az_prs.values(), *self.az_review_prs.values()]
-                dates = [
-                    node["_committed"]
-                    for nodes in listed
-                    if isinstance(nodes, list)
-                    for node in nodes
-                    if isinstance(node, dict)
-                    and "_committed" in node
-                    and node.get("lastMergeSourceCommit", {}).get("commitId") == commit_id
-                ]
-                answer = {"committer": {"date": dates[0]}} if dates else None
+            listed = [*self.az_prs.values(), *self.az_review_prs.values()]
+            dates = [
+                node["_committed"]
+                for nodes in listed
+                if isinstance(nodes, list)
+                for node in nodes
+                if isinstance(node, dict)
+                and "_committed" in node
+                and node.get("lastMergeSourceCommit", {}).get("commitId") == commit_id
+            ]
+            answer = {"committer": {"date": dates[0]}} if dates else None
         if answer is None:
             self.unexpected.append(cmd)
             return done(127, "", "unexpected command")

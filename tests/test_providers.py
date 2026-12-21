@@ -43,9 +43,10 @@ def test_stale_skip_names_the_window_only_when_the_date_is_before_the_cutoff(age
 
 
 def test_stale_skip_names_the_configured_number_of_days():
-    assert providers.stale_skip(
-        SimpleNamespace(review_max_age_days=30), CUTOFF, lambda: CUTOFF - timedelta(days=1)
-    ) == ("older than 30 days")
+    assert (
+        providers.stale_skip(SimpleNamespace(review_max_age_days=30), CUTOFF, lambda: CUTOFF - timedelta(days=1))
+        == "older than 30 days"
+    )
 
 
 def test_stale_skip_lets_a_bad_date_fail():

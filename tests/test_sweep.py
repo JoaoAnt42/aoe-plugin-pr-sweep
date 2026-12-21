@@ -3425,7 +3425,7 @@ def test_a_skipped_github_pr_is_reviewed_on_the_run_after_it_gets_a_new_commit(h
     assert h.run() == 0, h.out
     assert h.route_lines(url) == [f"{url} skip: older than 7 days"]
     assert h.all_launches() == []
-    h.fake.review_search["acme/revs"] = search_answer([pushed(review_node(1, committed=OLD_COMMIT))])
+    h.fake.review_search["acme/revs"] = search_answer([pushed(review_node(1))])
     assert h.run() == 0, h.out
     assert titles(h.adds()) == ["review-revs"]
     assert urls_in(h.fake.kickoffs["review-revs"]) == [f"Review {url} in acme/revs."]
@@ -3455,6 +3455,18 @@ def test_an_old_github_pr_waiting_on_the_author_stays_out_until_a_push_and_then_
     assert h.snapshot() == {f"review:{url}": [PUSHED_HEAD], "unrelated": ["x"]}
 
 
+@pytest.mark.parametrize(
+    ("committed", "skipped"),
+    [("2026-12-05T11:00:00Z", True), ("2026-12-05T13:00:00Z", False)],
+    ids=["an hour past the window", "an hour inside it"],
+)
+def test_the_window_is_counted_back_from_the_run_time(h, committed, skipped):
+    url = pr_url("acme/revs", 1)
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, committed=committed)])
+    assert h.run() == 0, h.out
+    assert (h.route_lines(url) == [f"{url} skip: older than 7 days"]) is skipped
+
+
 def test_a_review_max_age_of_0_reviews_github_prs_of_any_age(h):
     h.extra["review_max_age_days"] = 0
     h.add_repo(
@@ -3477,6 +3489,8 @@ def test_my_old_github_prs_still_get_receive_sessions_while_an_old_pr_of_someone
     theirs = pr_url("acme/revs", 4)
     assert h.route_lines(theirs) == [f"{theirs} skip: older than 7 days"]
     assert sorted(send[4] for send in h.sends()) == ["s-1", "s-2", "s-3"]
+    assert h.adds() == []
+    assert f"review:{theirs}" not in h.snapshot()
 
 
 def old_and_young_gitlab(h):

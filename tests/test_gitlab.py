@@ -868,6 +868,26 @@ def test_a_merge_request_past_the_cutoff_is_skipped_as_old_before_any_other_reas
     assert len(lookups_for(glab, 6, "approvals")) == 1
 
 
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda node: node.update(source_project_id=222), "fork with no remote"),
+        (lambda node: node["author"].update(username="svc", bot=True), "bot"),
+    ],
+    ids=["fork", "bot"],
+)
+def test_an_old_fork_or_bot_merge_request_keeps_its_skip_with_no_commit_lookup(glab, repo, change, why):
+    glab.hand_over()
+    glab.edit(5, change)
+    committed_on(glab, 5, STALE_DATE)
+
+    reviews, failures = others(repo, Config(review_max_age_days=7), cutoff=CUTOFF)
+
+    assert failures == []
+    assert {review.url: review.skip for review in reviews}[mr_url(5)] == why
+    assert commit_lookups_for_sha(glab, 5) == []
+
+
 def test_a_merge_request_whose_newest_commit_is_exactly_at_the_cutoff_is_reviewed(glab, repo):
     glab.hand_over()
     glab.keep(3, listing="others")

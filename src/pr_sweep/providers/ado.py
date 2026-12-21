@@ -259,14 +259,14 @@ def read_ado_review(  # noqa: PLR0913, PLR0917
         why = "mine"
     elif is_bot(creator, cfg.ignore_logins):
         why = "bot"
+    elif node.get("forkSource") is not None:
+        why = "fork with no remote"
     elif stale := stale_skip(cfg, cutoff, lambda: commit_date(repo, sha)):
         why = stale
     elif any(who == mine and vote in APPROVING_VOTES for who, vote in votes):
         why = "approved by me"
     elif any(who != mine and vote in REJECTING_VOTES for who, vote in votes):
         why = "waiting on the author"
-    elif node.get("forkSource") is not None:
-        why = "fork with no remote"
     elif waits_on_author(repo, user, number):
         return Review(url, sha, "waiting on the author", held=True)
     else:

@@ -621,8 +621,8 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
     except Failed as error:
         return RunResult([*lines, str(error)], 1)
     launch = Ctx(state_dir=state_dir / "kickoffs")
-    ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles))
-    ctx.cutoff = datetime.now(UTC) - timedelta(days=cfg.review_max_age_days) if cfg.review_max_age_days else None
+    cutoff = datetime.now(UTC) - timedelta(days=cfg.review_max_age_days) if cfg.review_max_age_days else None
+    ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles), cutoff=cutoff)
     check_all_stalls(ctx)
     passes = [(sweep_repo, repo) for repo in cfg.repos if repo.sweep]
     passes += [(review_repo, repo) for repo in cfg.repos if repo.review]

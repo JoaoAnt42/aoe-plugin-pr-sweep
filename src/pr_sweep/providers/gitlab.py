@@ -251,12 +251,12 @@ def read_gitlab_review(repo: Repo, cfg: Config, user: str, node: Any, cutoff: da
         why = "draft"
     elif note_is_bot(node, cfg):
         why = "bot"
+    elif forked:
+        why = "fork with no remote"
     elif stale := stale_skip(cfg, cutoff, lambda: commit_date(repo, sha)):
         why = stale
     elif approved_by_me(repo, user, number):
         why = "approved by me"
-    elif forked:
-        why = "fork with no remote"
     elif waits_on_author(repo, user, number):
         return Review(url, sha, "waiting on the author", held=True)
     else:

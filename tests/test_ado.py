@@ -500,6 +500,17 @@ def test_a_review_past_the_cutoff_is_skipped_as_old_before_any_other_reason_and_
         assert option(cmd, "--organization") == ORG_URL
 
 
+def test_an_old_fork_pr_keeps_its_fork_skip_with_no_commit_lookup(az, repo):
+    az.review_prs = [{**ado_review(1), "forkSource": {"repository": {"id": "fork-repo"}}}]
+    az.commits[sha_of(1)] = commit_answer(STALE_DATE)
+
+    reviews, failures = ado.list_others(repo, Config(review_max_age_days=7), USER, cutoff=CUTOFF)
+
+    assert failures == []
+    assert [(review.url, review.skip) for review in reviews] == [(pr_url(1), "fork with no remote")]
+    assert az.invokes("commits") == []
+
+
 def test_a_review_whose_newest_commit_is_exactly_at_the_cutoff_is_reviewed(az, repo):
     az.review_prs = [ado_review(1)]
     az.commits[sha_of(1)] = commit_answer(CUTOFF.isoformat())
