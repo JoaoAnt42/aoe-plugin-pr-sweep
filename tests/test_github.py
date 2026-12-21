@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from pr_sweep import config
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
 from pr_sweep.models import Note, Thread
@@ -49,12 +50,29 @@ def thread_entry(thread):
     return {"id": thread_id, "isResolved": resolved, "_lookup": thread_lookup(rest[0] if rest else [("rev-a", False)])}
 
 
+def commit_id_of(number):
+    return f"C_{number}"
+
+
+def checks_answer(nodes, more=False):
+    return {"data": {"node": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}}}}}
+
+
+def check_run(name, status="COMPLETED", conclusion="SUCCESS"):
+    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
+
+
+def commit_status(context, state="SUCCESS"):
+    return {"__typename": "StatusContext", "context": context, "state": state}
+
+
 def pr_node(
     number,
     *,
     draft=False,
     decision=None,
     rollup=None,
+    checks=None,
     threads=(),
     comments=(),
     reviews=(),
@@ -76,8 +94,10 @@ def pr_node(
             "nodes": [
                 {
                     "commit": {
+                        "id": commit_id_of(number),
                         "committedDate": HEAD_DATE,
                         "statusCheckRollup": None if rollup is None else {"state": rollup},
+                        "_checks": checks_answer(checks) if isinstance(checks, list) else checks,
                     }
                 }
             ]
@@ -151,13 +171,23 @@ class FakeGh:
             if token:
                 return subprocess.CompletedProcess(cmd, 0, token + "\n", "")
             return subprocess.CompletedProcess(cmd, 1, "", "no token")
-        if cmd[1:3] == ["api", "graphql"] and "node(id:" in " ".join(cmd):
+        joined = " ".join(cmd)
+        if cmd[1:3] == ["api", "graphql"] and "node(id:" in joined and "statusCheckRollup" in joined:
+            commit_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
+            [commit] = [
+                node["commits"]["nodes"][0]["commit"]
+                for node in self.answer["data"]["search"]["nodes"]
+                if node["commits"]["nodes"][0]["commit"]["id"] == commit_id
+            ]
+            assert commit["_checks"] is not None
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(commit["_checks"]), "")
+        if cmd[1:3] == ["api", "graphql"] and "node(id:" in joined:
             pr_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
             [node] = [node for node in self.answer["data"]["search"]["nodes"] if node["id"] == pr_id]
             found = {"reviewThreads": node["reviewThreads"]} if "reviewThreads" in node else {}
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"data": {"node": found}}), "")
-        if cmd[1:3] == ["api", "graphql"] and "nodes(ids" in " ".join(cmd):
-            answer = self.thread_answer(" ".join(cmd))
+        if cmd[1:3] == ["api", "graphql"] and "nodes(ids" in joined:
+            answer = self.thread_answer(joined)
             return subprocess.CompletedProcess(cmd, 1 if "errors" in answer else 0, json.dumps(answer), "")
         if cmd[1:3] == ["api", "graphql"]:
             out = self.answer if isinstance(self.answer, str) else json.dumps(self.answer)
@@ -182,6 +212,13 @@ class FakeGh:
 
     def graphql(self):
         return [(cmd, env) for cmd, env in self.calls if cmd[1:3] == ["api", "graphql"]]
+
+    def check_lookups(self):
+        return [
+            (cmd, env)
+            for cmd, env in self.graphql()
+            if "node(id:" in " ".join(cmd) and "statusCheckRollup" in " ".join(cmd)
+        ]
 
     def lookups(self):
         return [" ".join(cmd) for cmd, _ in self.graphql() if "nodes(ids" in " ".join(cmd)]
@@ -381,6 +418,224 @@ def test_a_bad_node_fails_only_that_pr(gh, repo, break_node):
     assert len(failures) == 1
     assert pr_url(WIDGETS, 1) in failures[0]
     assert drafts == []
+
+
+TESSL = "Tessl Verify"
+TESSL_CANCELLED = check_run(TESSL, conclusion="CANCELLED")
+BUILD_PASSED = check_run("build")
+ROLLUP_CASES = {
+    "an ignored cancelled check beside a passed one": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
+    "a glob entry": (["tessl*"], "FAILURE", [TESSL_CANCELLED, BUILD_PASSED], "SUCCESS", 1),
+    "an entry in another case": (["TESSL verify"], "FAILURE", [TESSL_CANCELLED, BUILD_PASSED], "SUCCESS", 1),
+    "an ignored commit status": (
+        ["ci/legacy"],
+        "FAILURE",
+        [commit_status("ci/legacy", "FAILURE"), BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
+    "an entry with literal brackets": (
+        ["e2e [1/*]"],
+        "FAILURE",
+        [check_run("e2e [1/4]", conclusion="FAILURE"), BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
+    "two ignored checks with the same name": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, check_run(TESSL, conclusion="FAILURE"), BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
+    "a real failure beside an ignored check": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, check_run("build", conclusion="FAILURE")],
+        "FAILURE",
+        1,
+    ),
+    "a failed commit status beside an ignored check": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, commit_status("ci/legacy", "ERROR")],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled check that is not ignored": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, check_run("lint", conclusion="CANCELLED")],
+        "FAILURE",
+        1,
+    ),
+    **{
+        f"a {conclusion} check that is not ignored": (
+            [TESSL],
+            "FAILURE",
+            [TESSL_CANCELLED, check_run("lint", conclusion=conclusion)],
+            "FAILURE",
+            1,
+        )
+        for conclusion in ("TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE")
+    },
+    "a stale check run": ([TESSL], "FAILURE", [TESSL_CANCELLED, check_run("lint", conclusion="STALE")], "PENDING", 1),
+    "a pending commit status": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, commit_status("ci/legacy", "PENDING")],
+        "PENDING",
+        1,
+    ),
+    "neutral and skipped checks count as passed": (
+        [TESSL],
+        "FAILURE",
+        [
+            TESSL_CANCELLED,
+            check_run("docs", conclusion="NEUTRAL"),
+            check_run("deploy", conclusion="SKIPPED"),
+            BUILD_PASSED,
+        ],
+        "SUCCESS",
+        1,
+    ),
+    "checks still queued or running": (
+        [TESSL],
+        "FAILURE",
+        [
+            TESSL_CANCELLED,
+            check_run("build", status="QUEUED", conclusion=None),
+            check_run("test", status="IN_PROGRESS", conclusion=None),
+        ],
+        "PENDING",
+        1,
+    ),
+    "a failure beside a check still running": (
+        [TESSL],
+        "FAILURE",
+        [
+            TESSL_CANCELLED,
+            check_run("build", conclusion="FAILURE"),
+            check_run("test", status="IN_PROGRESS", conclusion=None),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "an ignored check still running": (
+        [TESSL],
+        "PENDING",
+        [check_run(TESSL, status="IN_PROGRESS", conclusion=None), BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
+    "every check ignored": ([TESSL], "FAILURE", [TESSL_CANCELLED], None, 1),
+    "no check matches the entry": ([TESSL + "x"], "FAILURE", [BUILD_PASSED, check_run("test")], "FAILURE", 1),
+    "no checks listed": ([TESSL], "FAILURE", [], "FAILURE", 1),
+    "more than 100 checks": (
+        [TESSL],
+        "FAILURE",
+        checks_answer([TESSL_CANCELLED, BUILD_PASSED], more=True),
+        "FAILURE",
+        1,
+    ),
+    "an empty setting": ([], "FAILURE", [TESSL_CANCELLED, BUILD_PASSED], "FAILURE", 0),
+    "a green PR": ([TESSL], "SUCCESS", [TESSL_CANCELLED, BUILD_PASSED], "SUCCESS", 0),
+    "a PR without a rollup": ([TESSL], None, [TESSL_CANCELLED, BUILD_PASSED], None, 0),
+}
+
+
+def ignoring(entries):
+    return config.load({"ignore_checks": entries})
+
+
+@pytest.mark.parametrize(
+    ("entries", "state", "checks", "expected", "lookups"),
+    list(ROLLUP_CASES.values()),
+    ids=list(ROLLUP_CASES),
+)
+def test_the_rollup_is_worked_out_from_the_checks_that_are_not_ignored(
+    gh, repo, entries, state, checks, expected, lookups
+):
+    gh.answer = search_answer([pr_node(1, rollup=state, checks=checks)])
+
+    prs, failures, _ = github.list_mine(repo, ignoring(entries), TOKEN)
+
+    assert failures == []
+    assert [pr.rollup for pr in prs] == [expected]
+    assert len(gh.check_lookups()) == lookups
+    for cmd, env in gh.check_lookups():
+        assert cmd[:3] == ["gh", "api", "graphql"]
+        assert f"id={commit_id_of(1)}" in cmd
+        assert env["GH_TOKEN"] == TOKEN
+
+
+def test_the_search_selects_the_commit_id(gh, repo):
+    gh.answer = search_answer([pr_node(1)])
+
+    github.list_mine(repo, Config(), TOKEN)
+
+    [(cmd, _)] = gh.graphql()
+    commit_part = next(part for part in cmd if part.startswith("query=")).split("commits(last: 1)")[1]
+    assert re.search(r"\bid\b", commit_part.split("reviewThreads")[0])
+
+
+def without(node, key):
+    return {name: value for name, value in node.items() if name != key}
+
+
+BROKEN_ANSWERS = {
+    "no check list": {"data": {"node": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": False}}}}}},
+    "check list of the wrong type": checks_answer("build"),
+    "no rollup": {"data": {"node": {"statusCheckRollup": None}}},
+    "check of an unknown type": [{**BUILD_PASSED, "__typename": "Other"}],
+    "check run without a name": [without(BUILD_PASSED, "name")],
+    "check run name of the wrong type": [{**BUILD_PASSED, "name": 5}],
+    "check run without a status": [without(BUILD_PASSED, "status")],
+    "check run status of the wrong type": [{**BUILD_PASSED, "status": 5}],
+    "completed check run without a conclusion": [check_run("build", conclusion=None)],
+    "commit status without a context": [without(commit_status("ci/legacy"), "context")],
+    "commit status context of the wrong type": [{**commit_status("ci/legacy"), "context": 5}],
+    "commit status without a state": [without(commit_status("ci/legacy"), "state")],
+    "commit status state of the wrong type": [{**commit_status("ci/legacy"), "state": 5}],
+    "errors body": {"errors": [{"message": "rate limited"}]},
+}
+
+
+@pytest.mark.parametrize("broken", list(BROKEN_ANSWERS.values()), ids=list(BROKEN_ANSWERS))
+def test_a_bad_checks_answer_fails_only_that_pr(gh, repo, broken):
+    gh.answer = search_answer(
+        [
+            pr_node(1, rollup="FAILURE", checks=broken),
+            pr_node(2, rollup="FAILURE", checks=[TESSL_CANCELLED, BUILD_PASSED]),
+        ]
+    )
+
+    prs, failures, drafts = github.list_mine(repo, ignoring([TESSL]), TOKEN)
+
+    assert [(pr.url, pr.rollup) for pr in prs] == [(pr_url(WIDGETS, 2), "SUCCESS")]
+    assert len(failures) == 1
+    assert failures[0].startswith(pr_url(WIDGETS, 1) + ": ")
+    assert failures[0].removeprefix(pr_url(WIDGETS, 1) + ": ").strip()
+    assert drafts == []
+
+
+def test_a_mistyped_commit_id_fails_that_pr_before_any_checks_lookup(gh, repo):
+    bad = pr_node(1, rollup="FAILURE", checks=[TESSL_CANCELLED])
+    bad["commits"]["nodes"][0]["commit"]["id"] = 5
+    gh.answer = search_answer([bad, pr_node(2)])
+
+    prs, failures, _ = github.list_mine(repo, ignoring([TESSL]), TOKEN)
+
+    assert [pr.url for pr in prs] == [pr_url(WIDGETS, 2)]
+    assert len(failures) == 1
+    assert failures[0].startswith(pr_url(WIDGETS, 1) + ": ")
+    assert gh.check_lookups() == []
 
 
 def test_list_others_returns_reviews_with_the_reason_to_skip(gh, repo):

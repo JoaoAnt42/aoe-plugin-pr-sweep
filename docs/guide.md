@@ -30,6 +30,7 @@ Then set it up in `config.toml` (see [Setting it up in `config.toml`](#setting-i
 | `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
 | `review_prompt` | `Review the pull request {url}. Draft your review, show it, and go on to the next; post nothing until the user says so. Never check out its branch in this checkout. Run its code (tests, builds, scripts) only if the PR's author_association in the GitHub API is OWNER, MEMBER or COLLABORATOR, and then in a git worktree of its own; otherwise, and for every Azure DevOps or GitLab PR, review the diff only and say so.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. Globs on the plain login: GitHub App logins have no `[bot]` suffix, so list them as `coderabbitai`. See below. |
+| `ignore_checks` | empty | Names of checks that don't count when deciding if CI is red. GitHub only. Globs on the check name. See below. |
 | `gh_path` | `gh` | The `gh` executable to run. |
 | `gitlab_hosts` | `gitlab.com` | Hosts whose `origin` remotes count as GitLab, such as a self-managed server. Case-insensitive. Empty means no GitLab repositories. See [GitLab (experimental)](#gitlab-experimental). |
 | `gate` | empty | A shell command run with `sh -c` before each run. While it says no, the PR sweep run is a dry run. It doesn't touch the follow-up job, whose sources each have their own gate. See [Gate](#gate). |
@@ -63,6 +64,8 @@ Text in a prompt other than its placeholders is sent as typed.
 The host, the Azure DevOps organization, the GitLab host and the project come from the checkout's `origin` remote. A repository item with a missing field, a path that isn't a git checkout, or an `origin` that doesn't name `repo` fails alone. The run reports why, and the other repositories still run.
 
 `ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`. On GitHub, GraphQL returns GitHub App logins with no `[bot]` suffix (`coderabbitai`, not `coderabbitai[bot]`), so `*[bot]` doesn't match their comments. List those apps by their plain login.
+
+`ignore_checks` entries are globs on a check's name, matched like `ignore_logins`: case-insensitive, with `[` and `]` literal. For a GitHub Actions check that's the job name alone: `build`, not the `CI / build` the PR page shows. It applies to GitHub only. An ignored check counts neither as failed nor as running, so a cancelled `Tessl Verify` no longer turns a PR red. A PR whose checks are all ignored waits with `checks none`. A PR with more than 100 checks isn't filtered. Each non-green PR costs one more `gh` call per run when the setting is on.
 
 ### Bot review threads
 
@@ -117,6 +120,7 @@ aoe keeps these settings in its global `config.toml` (`~/.config/agent-of-empire
 [plugins."io.github.joaoant42.pr-sweep".settings]
 gh_path = "/usr/bin/gh"
 ignore_logins = ["*[bot]", "ci-reporter"]
+ignore_checks = ["Tessl Verify"]
 dry_run = true
 receive_prompt = """
 Handle the feedback on {url}.
@@ -291,7 +295,7 @@ For each of your open PRs (drafts are skipped), a run collects these items:
 - a `CHANGES_REQUESTED` review decision (on Azure DevOps, each negative vote)
 - comments and reviews since the head commit, except approvals, your own, empty ones and those by logins in `ignore_logins`. Comments by bots are sent but don't block Ready
 - a merge conflict, keyed by head sha
-- red CI, keyed by head sha
+- red CI, keyed by head sha. On GitHub, checks named in `ignore_checks` don't count
 
 On Azure DevOps, a thread is sent when someone other than you commented last in it, and again on each new reply by a person. A thread whose last comment is yours still blocks Ready. Comments outside threads aren't collected.
 

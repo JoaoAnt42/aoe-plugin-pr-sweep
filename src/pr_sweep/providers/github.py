@@ -26,12 +26,31 @@ query($q: String!) {
       ... on PullRequest {
         url number title mergeable isDraft reviewDecision headRefOid headRefName
         isCrossRepository headRepository { nameWithOwner }
-        commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+        commits(last: 1) { nodes { commit { id committedDate statusCheckRollup { state } } } }
         reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { id isResolved } }
         comments(last: 100) { pageInfo { hasPreviousPage } nodes { id author { login __typename } body createdAt } }
         reviews(last: 100) {
           pageInfo { hasPreviousPage }
           nodes { id author { login __typename } state body createdAt }
+        }
+      }
+    }
+  }
+}
+"""
+
+CHECKS_QUERY = """
+query($id: ID!) {
+  node(id: $id) {
+    ... on Commit {
+      statusCheckRollup {
+        contexts(first: 100) {
+          pageInfo { hasNextPage }
+          nodes {
+            __typename
+            ... on CheckRun { name status conclusion }
+            ... on StatusContext { context state }
+          }
         }
       }
     }
@@ -81,6 +100,18 @@ query($id: ID!) {
   }
 }
 """
+
+CHECK_ROLLUPS = {
+    "SUCCESS": "SUCCESS",
+    "NEUTRAL": "SUCCESS",
+    "SKIPPED": "SUCCESS",
+    "FAILURE": "FAILURE",
+    "ERROR": "FAILURE",
+    "CANCELLED": "FAILURE",
+    "TIMED_OUT": "FAILURE",
+    "ACTION_REQUIRED": "FAILURE",
+    "STARTUP_FAILURE": "FAILURE",
+}
 
 
 def gh_env(token: str | None = None) -> dict[str, str]:
@@ -156,12 +187,37 @@ def read_threads(ids: list[str], cfg: Config, token: str, account: str) -> list[
     ]
 
 
+def check_of(node: Any) -> tuple[str, str]:
+    if typed(node, str, "__typename") == "CheckRun":
+        name = typed(node, str, "name")
+        if typed(node, str, "status") != "COMPLETED":
+            return name, "PENDING"
+        return name, CHECK_ROLLUPS.get(typed(node, str, "conclusion"), "PENDING")
+    return typed(node, str, "context"), CHECK_ROLLUPS.get(typed(node, str, "state"), "PENDING")
+
+
+def rollup_without_ignored(commit_id: str, state: str, cfg: Config, token: str) -> str | None:
+    contexts = graphql(cfg, token, CHECKS_QUERY, id=commit_id)["node"]["statusCheckRollup"]["contexts"]
+    if typed(contexts, bool, "pageInfo", "hasNextPage"):
+        return state
+    checks = [check_of(node) for node in typed(contexts, list, "nodes")]
+    kept = [rolled for name, rolled in checks if not is_bot(name, cfg.ignore_checks)]
+    if len(kept) == len(checks):
+        return state
+    if not kept:
+        return None
+    return "FAILURE" if "FAILURE" in kept else "PENDING" if "PENDING" in kept else "SUCCESS"
+
+
 def read_pr(node: Any, cfg: Config, token: str, account: str) -> Pr:
     threads = node["reviewThreads"]
     if typed(threads, bool, "pageInfo", "hasNextPage"):
         raise Failed("more than 100 review threads")
     commit = node["commits"]["nodes"][0]["commit"]
     rollup = commit["statusCheckRollup"]
+    state = None if rollup is None else typed(rollup, str, "state")
+    if cfg.ignore_checks and state not in (None, "SUCCESS"):
+        state = rollup_without_ignored(typed(commit, str, "id"), state, cfg, token)
     decision = node["reviewDecision"]
     if decision is not None:
         typed(node, str, "reviewDecision")
@@ -176,7 +232,7 @@ def read_pr(node: Any, cfg: Config, token: str, account: str) -> Pr:
         moment(commit, "committedDate"),
         read_threads(unresolved, cfg, token, account),
         notes_of(node, "comment") + notes_of(node, "review"),
-        None if rollup is None else typed(rollup, str, "state"),
+        state,
         typed(node, str, "title"),
         typed(node, str, "mergeable"),
         head_repo=head_repo_of(node) if cross else None,

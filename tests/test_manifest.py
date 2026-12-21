@@ -92,3 +92,13 @@ def test_the_guide_lists_follow_up_resend_when_closed_off_by_default_and_names_t
     assert rows[0].split("|")[2].strip() == "off"
     section = GUIDE.split("### What is sent, and when")[1].split("\n## ")[0].split("\n### ")[0]
     assert "followup_resend_when_closed" in section
+
+
+def test_the_guide_lists_ignore_checks_empty_by_default_and_for_github_only():
+    rows = [line for line in GUIDE.splitlines() if line.startswith("| `ignore_checks` |")]
+    assert len(rows) == 1
+    assert rows[0].split("|")[2].strip() == "empty"
+    assert "GitHub only" in rows[0]
+    [paragraph] = [line for line in GUIDE.splitlines() if line.startswith("`ignore_checks` entries")]
+    assert "`[` and `]` literal" in paragraph
+    assert "more than 100 checks isn't filtered" in paragraph

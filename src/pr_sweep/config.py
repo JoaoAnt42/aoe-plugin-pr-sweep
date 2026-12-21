@@ -87,6 +87,7 @@ class Config:
     receive_prompt: str = DEFAULT_RECEIVE_PROMPT
     review_prompt: str = DEFAULT_REVIEW_PROMPT
     ignore_logins: list[str] = field(default_factory=lambda: ["*[bot]"])
+    ignore_checks: list[str] = field(default_factory=list)
     gitlab_hosts: list[str] = field(default_factory=lambda: ["gitlab.com"])
     launch_cap: int = 5
     ci_rounds: int = 3
@@ -122,6 +123,12 @@ def parse_remote(url: str, gitlab_hosts: Sequence[str] = ()) -> tuple[str, dict[
 
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
+
+
+def _strings(value: Any, default: list[str]) -> list[str]:
+    if not isinstance(value, list):
+        return default
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
 def _flag(value: Any, default: bool) -> bool:  # noqa: FBT001
@@ -285,12 +292,9 @@ def load(settings: dict[str, Any]) -> Config:
             settings.get("followup_resend_when_closed"), default=defaults.followup_resend_when_closed
         ),
     )
-    logins = settings.get("ignore_logins")
-    if isinstance(logins, list):
-        cfg.ignore_logins = [login.strip() for login in logins if isinstance(login, str) and login.strip()]
-    hosts = settings.get("gitlab_hosts")
-    if isinstance(hosts, list):
-        cfg.gitlab_hosts = [host.strip() for host in hosts if isinstance(host, str) and host.strip()]
+    cfg.ignore_logins = _strings(settings.get("ignore_logins"), cfg.ignore_logins)
+    cfg.ignore_checks = _strings(settings.get("ignore_checks"), cfg.ignore_checks)
+    cfg.gitlab_hosts = _strings(settings.get("gitlab_hosts"), cfg.gitlab_hosts)
     _load_repos(settings.get("repos"), cfg)
     _load_followups(settings.get("followups"), cfg)
     return cfg
