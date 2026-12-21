@@ -7,7 +7,7 @@ from pr_sweep.config import Config, Repo, short_name
 from pr_sweep.errors import Failed
 from pr_sweep.models import Item, Pr, Review, Thread
 from pr_sweep.proc import run
-from pr_sweep.providers import collect, is_bot, parse_json, reason, summary, thread_of, typed
+from pr_sweep.providers import collect, is_bot, moment, parse_json, reason, stale_skip, summary, thread_of, typed
 
 EPOCH = datetime.fromtimestamp(0, UTC)
 REVIEW_LIMIT = 100
@@ -223,7 +223,28 @@ def waits_on_author(repo: Repo, user: str, number: int) -> bool:
     return False
 
 
-def read_ado_review(repo: Repo, cfg: Config, user: str, node: Any, url: str) -> Review:
+def commit_date(repo: Repo, sha: str) -> datetime:
+    answer = az_json(
+        repo,
+        "devops",
+        "invoke",
+        "--area",
+        "git",
+        "--resource",
+        "commits",
+        "--api-version",
+        "7.1",
+        "--route-parameters",
+        f"project={repo.project}",
+        f"repositoryId={short_name(repo)}",
+        f"commitId={sha}",
+    )
+    return moment(typed(answer, dict, "committer"), "date")
+
+
+def read_ado_review(  # noqa: PLR0913, PLR0917
+    repo: Repo, cfg: Config, user: str, node: Any, url: str, cutoff: datetime | None = None
+) -> Review:
     number = typed(node, int, "pullRequestId")
     draft = typed(node, bool, "isDraft")
     creator = typed(node, str, "createdBy", "uniqueName")
@@ -238,12 +259,14 @@ def read_ado_review(repo: Repo, cfg: Config, user: str, node: Any, url: str) -> 
         why = "mine"
     elif is_bot(creator, cfg.ignore_logins):
         why = "bot"
+    elif node.get("forkSource") is not None:
+        why = "fork with no remote"
+    elif stale := stale_skip(cfg, cutoff, lambda: commit_date(repo, sha)):
+        why = stale
     elif any(who == mine and vote in APPROVING_VOTES for who, vote in votes):
         why = "approved by me"
     elif any(who != mine and vote in REJECTING_VOTES for who, vote in votes):
         why = "waiting on the author"
-    elif node.get("forkSource") is not None:
-        why = "fork with no remote"
     elif waits_on_author(repo, user, number):
         return Review(url, sha, "waiting on the author", held=True)
     else:
@@ -251,11 +274,11 @@ def read_ado_review(repo: Repo, cfg: Config, user: str, node: Any, url: str) -> 
     return Review(url, sha, why)
 
 
-def list_others(repo: Repo, cfg: Config, user: str) -> tuple[list[Review], list[str]]:
+def list_others(repo: Repo, cfg: Config, user: str, cutoff: datetime | None = None) -> tuple[list[Review], list[str]]:
     listed = read_ado(repo, None, REVIEW_LIMIT)
     reviews, failures, _ = collect(
         listed,
         lambda node: pr_url(repo, node),
-        lambda node, url: read_ado_review(repo, cfg, user, node, url or ""),
+        lambda node, url: read_ado_review(repo, cfg, user, node, url or "", cutoff),
     )
     return reviews, failures

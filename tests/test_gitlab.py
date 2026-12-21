@@ -3,7 +3,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
@@ -36,6 +36,11 @@ def make_repo(host=HOST, path=PATH):
         name=path,
         gitlab_host=host,
     )
+
+
+HEAD = datetime(2026, 12, 18, 12, 21, 31, tzinfo=UTC)
+CUTOFF = HEAD - timedelta(days=7)
+STALE_DATE = (CUTOFF - timedelta(seconds=1)).isoformat()
 
 
 def mr_url(number, host=HOST, path=PATH):
@@ -161,8 +166,8 @@ def mine(repo, cfg=None):
     return gitlab.list_mine(repo, cfg or Config(), USER)
 
 
-def others(repo, cfg=None):
-    return gitlab.list_others(repo, cfg or Config(), USER)
+def others(repo, cfg=None, **kwargs):
+    return gitlab.list_others(repo, cfg or Config(), USER, **kwargs)
 
 
 def only(result):
@@ -731,6 +736,16 @@ def test_a_web_url_outside_the_repo_prefix_fails_the_repo(glab, repo, url):
         others(repo)
 
 
+HANDED_OVER_SKIPS = {
+    1: "waiting on the author",
+    2: "approved by me",
+    3: None,
+    4: "draft",
+    5: None,
+    6: None,
+}
+
+
 def test_list_others_returns_reviews_with_the_reason_to_skip(glab, repo):
     glab.hand_over()
 
@@ -739,14 +754,7 @@ def test_list_others_returns_reviews_with_the_reason_to_skip(glab, repo):
     assert failures == []
     by_url = {review.url: review for review in reviews}
     assert set(by_url) == {mr_url(n) for n in range(1, 7)}
-    assert {n: by_url[mr_url(n)].skip for n in range(1, 7)} == {
-        1: "waiting on the author",
-        2: "approved by me",
-        3: None,
-        4: "draft",
-        5: None,
-        6: None,
-    }
+    assert {n: by_url[mr_url(n)].skip for n in range(1, 7)} == HANDED_OVER_SKIPS
     assert by_url[mr_url(1)].held
     assert not by_url[mr_url(5)].held
     assert by_url[mr_url(3)].sha == glab.answers[("mr", 3)]["sha"]
@@ -801,3 +809,129 @@ def test_a_review_with_a_bad_field_fails_only_that_one(glab, repo, field):
     label = "a PR without a url" if field == "web_url" else mr_url(5)
     assert len(failures) == 1
     assert failures[0].startswith(f"{label}: ")
+
+
+def committed_on(glab, number, date):
+    glab.answers[("commit", glab.answers[("mr", number)]["sha"])] = {**glab.commit, "committed_date": date}
+
+
+def lookups_for(glab, number, kind):
+    return [e for e in glab.endpoints() if glab.route(e) == (kind, number)]
+
+
+def commit_lookups(glab):
+    return [e for e in glab.endpoints() if glab.route(e)[0] == "commit"]
+
+
+def commit_lookups_for_sha(glab, number):
+    return [e for e in commit_lookups(glab) if glab.route(e) == ("commit", glab.answers[("mr", number)]["sha"])]
+
+
+def test_a_merge_request_inside_the_window_keeps_its_result_when_a_cutoff_is_set(glab, repo):
+    glab.hand_over()
+    for number in range(1, 7):
+        committed_on(glab, number, HEAD.isoformat())
+
+    reviews, failures = others(repo, cutoff=CUTOFF)
+
+    assert failures == []
+    assert {review.url: review.skip for review in reviews} == {mr_url(n): why for n, why in HANDED_OVER_SKIPS.items()}
+    assert {review.url for review in reviews if review.held} == {mr_url(1)}
+
+
+def test_a_merge_request_past_the_cutoff_is_skipped_as_old_before_any_other_reason_and_call(glab, repo):
+    glab.hand_over()
+    for number in (1, 2, 3, 5):
+        committed_on(glab, number, STALE_DATE)
+    for number in (4, 6):
+        committed_on(glab, number, HEAD.isoformat())
+
+    reviews, failures = others(repo, Config(review_max_age_days=7), cutoff=CUTOFF)
+
+    assert failures == []
+    by_url = {review.url: review for review in reviews}
+    assert {n: by_url[mr_url(n)].skip for n in range(1, 7)} == {
+        1: "older than 7 days",
+        2: "older than 7 days",
+        3: "older than 7 days",
+        4: "draft",
+        5: "older than 7 days",
+        6: None,
+    }
+    assert not any(review.held for review in reviews)
+    assert by_url[mr_url(3)].sha == glab.answers[("mr", 3)]["sha"]
+    for number in (1, 2, 3, 5):
+        assert lookups_for(glab, number, "approvals") == []
+        assert lookups_for(glab, number, "discussions") == []
+        assert len(commit_lookups_for_sha(glab, number)) == 1
+    assert commit_lookups_for_sha(glab, 4) == []
+    assert len(lookups_for(glab, 6, "approvals")) == 1
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        (lambda node: node.update(source_project_id=222), "fork with no remote"),
+        (lambda node: node["author"].update(username="svc", bot=True), "bot"),
+    ],
+    ids=["fork", "bot"],
+)
+def test_an_old_fork_or_bot_merge_request_keeps_its_skip_with_no_commit_lookup(glab, repo, change, why):
+    glab.hand_over()
+    glab.edit(5, change)
+    committed_on(glab, 5, STALE_DATE)
+
+    reviews, failures = others(repo, Config(review_max_age_days=7), cutoff=CUTOFF)
+
+    assert failures == []
+    assert {review.url: review.skip for review in reviews}[mr_url(5)] == why
+    assert commit_lookups_for_sha(glab, 5) == []
+
+
+def test_a_merge_request_whose_newest_commit_is_exactly_at_the_cutoff_is_reviewed(glab, repo):
+    glab.hand_over()
+    glab.keep(3, listing="others")
+    committed_on(glab, 3, CUTOFF.isoformat())
+
+    reviews, failures = others(repo, cutoff=CUTOFF)
+
+    assert failures == []
+    assert [(review.url, review.skip) for review in reviews] == [(mr_url(3), None)]
+
+
+def test_a_merge_request_without_a_cutoff_never_looks_up_the_commit(glab, repo):
+    glab.hand_over()
+    for number in range(1, 7):
+        glab.answers[("commit", glab.answers[("mr", number)]["sha"])] = NOT_JSON
+
+    reviews, failures = others(repo, cutoff=None)
+
+    assert failures == []
+    assert {review.url: review.skip for review in reviews} == {mr_url(n): why for n, why in HANDED_OVER_SKIPS.items()}
+    assert commit_lookups(glab) == []
+
+
+BAD_COMMITS = {
+    "no committed_date": lambda commit: {key: value for key, value in commit.items() if key != "committed_date"},
+    "committed_date null": lambda commit: {**commit, "committed_date": None},
+    "committed_date not a string": lambda commit: {**commit, "committed_date": 1765360800},
+    "committed_date without a timezone": lambda commit: {**commit, "committed_date": "2026-12-18T12:21:31"},
+    "committed_date not a date": lambda commit: {**commit, "committed_date": "last tuesday"},
+    "the call exits non-zero": lambda commit: subprocess.CompletedProcess([], 1, "", "glab: 500 Server Error"),
+    "answer not json": lambda commit: NOT_JSON,
+}
+
+
+@pytest.mark.parametrize("damage", BAD_COMMITS.values(), ids=list(BAD_COMMITS))
+def test_a_merge_request_whose_commit_date_cannot_be_read_fails_only_that_one(glab, repo, damage):
+    glab.hand_over()
+    glab.keep(3, 5, listing="others")
+    committed_on(glab, 3, HEAD.isoformat())
+    glab.answers[("commit", glab.answers[("mr", 5)]["sha"])] = damage(glab.commit)
+
+    reviews, failures = others(repo, cutoff=CUTOFF)
+
+    assert [(review.url, review.skip) for review in reviews] == [(mr_url(3), None)]
+    assert len(failures) == 1
+    assert failures[0].startswith(f"{mr_url(5)}: ")
+    assert failures[0].removeprefix(f"{mr_url(5)}: ").strip()

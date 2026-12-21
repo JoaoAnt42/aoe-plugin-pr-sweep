@@ -384,6 +384,28 @@ def test_follow_up_resend_days_is_an_int_from_one_to_365_and_falls_back_to_three
 @pytest.mark.parametrize(
     ("settings", "expected"),
     [
+        ({}, 7),
+        ({"review_max_age_days": "5"}, 7),
+        ({"review_max_age_days": 2.5}, 7),
+        ({"review_max_age_days": True}, 7),
+        ({"review_max_age_days": None}, 7),
+        ({"review_max_age_days": -4}, 0),
+        ({"review_max_age_days": 0}, 0),
+        ({"review_max_age_days": 14}, 14),
+        ({"review_max_age_days": 365}, 365),
+        ({"review_max_age_days": 366}, 365),
+        ({"review_max_age_days": 10**9}, 365),
+    ],
+    ids=["missing", "string", "float", "bool", "null", "negative", "zero-is-off", "valid", "max", "above-max", "huge"],
+)
+def test_review_max_age_days_is_an_int_from_zero_to_365_and_falls_back_to_seven(settings, expected):
+    assert config.load(settings).review_max_age_days == expected
+    assert config.Config().review_max_age_days == 7
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
         ({}, False),
         ({"followup_resend_when_closed": True}, True),
         ({"followup_resend_when_closed": False}, False),

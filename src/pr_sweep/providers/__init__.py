@@ -5,6 +5,7 @@ from fnmatch import fnmatchcase
 from subprocess import CompletedProcess
 from typing import Any, TypeVar
 
+from pr_sweep.config import Config
 from pr_sweep.errors import Failed
 from pr_sweep.models import Thread
 
@@ -45,6 +46,12 @@ def moment(node: Any, key: str) -> datetime:
     if value.tzinfo is None:
         raise Failed(f"{key} has no timezone")
     return value
+
+
+def stale_skip(cfg: Config, cutoff: datetime | None, read: Callable[[], datetime]) -> str | None:
+    if cutoff is not None and read() < cutoff:
+        return f"older than {cfg.review_max_age_days} days"
+    return None
 
 
 def is_bot(login: str, patterns: list[str]) -> bool:

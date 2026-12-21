@@ -1,6 +1,7 @@
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -59,6 +60,7 @@ class Context:
     needs: dict[str, list[tuple[str, list[str], str]]] = field(default_factory=dict)
     checked: set[str] = field(default_factory=set)
     partial: set[str] = field(default_factory=set)
+    cutoff: datetime | None = None
 
     def say(self, line: str) -> None:
         self.lines.append(line)
@@ -154,7 +156,7 @@ def github_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], li
         return None
     if mine:
         return github.list_mine(repo, ctx.cfg, token)
-    reviews, failures = github.list_others(repo, ctx.cfg, token)
+    reviews, failures = github.list_others(repo, ctx.cfg, token, cutoff=ctx.cutoff)
     return reviews, failures, []
 
 
@@ -163,7 +165,7 @@ def ado_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[
     user = cached_user(ctx, key, lambda: ado.az_user(repo))
     if mine:
         return ado.list_mine(repo, ctx.cfg, user)
-    reviews, failures = ado.list_others(repo, ctx.cfg, user)
+    reviews, failures = ado.list_others(repo, ctx.cfg, user, cutoff=ctx.cutoff)
     return reviews, failures, []
 
 
@@ -172,7 +174,7 @@ def gitlab_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], li
     user = cached_user(ctx, key, lambda: gitlab.glab_user(repo))
     if mine:
         return gitlab.list_mine(repo, ctx.cfg, user)
-    reviews, failures = gitlab.list_others(repo, ctx.cfg, user)
+    reviews, failures = gitlab.list_others(repo, ctx.cfg, user, cutoff=ctx.cutoff)
     return reviews, failures, []
 
 
@@ -619,7 +621,8 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
     except Failed as error:
         return RunResult([*lines, str(error)], 1)
     launch = Ctx(state_dir=state_dir / "kickoffs")
-    ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles))
+    cutoff = datetime.now(UTC) - timedelta(days=cfg.review_max_age_days) if cfg.review_max_age_days else None
+    ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles), cutoff=cutoff)
     check_all_stalls(ctx)
     passes = [(sweep_repo, repo) for repo in cfg.repos if repo.sweep]
     passes += [(review_repo, repo) for repo in cfg.repos if repo.review]

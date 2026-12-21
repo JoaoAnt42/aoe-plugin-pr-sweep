@@ -16,7 +16,7 @@ from pr_sweep.config import Config, Repo
 from pr_sweep.providers import ado, github, gitlab
 
 GH = "/usr/bin/gh"
-NOW = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
 HEAD_DATE = "2026-12-10T10:00:00Z"
 BEFORE = "2026-12-10T09:00:00Z"
 AFTER = "2026-12-10T11:00:00Z"
@@ -50,6 +50,12 @@ FORK_PATH = "rev-b/widgets"
 
 class Bot(str):
     pass
+
+
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW.astimezone(tz)
 
 
 class Strict(dict):
@@ -183,6 +189,7 @@ def review_node(
     fork=None,
     review_threads=(),
     more_threads=False,
+    committed=HEAD_DATE,
 ):
     return {
         "id": f"PR_{repo}#{number}",
@@ -194,6 +201,7 @@ def review_node(
         "isCrossRepository": fork is not None,
         "headRepository": {"nameWithOwner": fork or repo},
         "author": author_of(author),
+        "commits": {"nodes": [{"commit": {"committedDate": committed}}]},
         "reviewThreads": {
             "pageInfo": {"hasNextPage": more_threads},
             "nodes": [review_thread(*found) for found in review_threads],
@@ -287,8 +295,10 @@ def ado_pr(
     generation=0,
     creator=ME_SHOP,
     fork=False,
+    committed=HEAD_DATE,
 ):
     return {
+        "_committed": committed,
         **({"forkSource": {"repository": {"name": f"fork-of-{SHOP_REPO}"}}} if fork else {}),
         "pullRequestId": number,
         "isDraft": draft,
@@ -378,6 +388,7 @@ def glab_mr(
     discussions=(),
     fork=None,
     gone=False,
+    committed=HEAD_DATE,
 ):
     mr = glab_fixture("mr_2.json", host, path)
     sha = head_of(number)
@@ -404,7 +415,7 @@ def glab_mr(
     approvals = glab_fixture("approvals_2.json", host, path)
     template = approvals["approved_by"][0]
     approvals["approved_by"] = [{**template, "user": {**template["user"], "username": login}} for login in approvers]
-    commit = {**glab_fixture("commit_1.json", host, path), "id": sha, "committed_date": HEAD_DATE}
+    commit = {**glab_fixture("commit_1.json", host, path), "id": sha, "committed_date": committed}
     return {
         "mr": mr,
         "discussions": list(discussions),
@@ -665,6 +676,19 @@ class Fake:
         elif cmd[:3] == ["az", "devops", "invoke"] and "pullRequestThreads" in text:
             found = re.search(r"pullRequestId=(\d+)", text)
             answer = self.az_threads.get(int(found.group(1)) if found else 0, threads_answer())
+        elif cmd[:3] == ["az", "devops", "invoke"] and option(cmd, "--resource") == "commits":
+            commit_id = next(part.removeprefix("commitId=") for part in cmd if part.startswith("commitId="))
+            listed = [*self.az_prs.values(), *self.az_review_prs.values()]
+            dates = [
+                node["_committed"]
+                for nodes in listed
+                if isinstance(nodes, list)
+                for node in nodes
+                if isinstance(node, dict)
+                and "_committed" in node
+                and node.get("lastMergeSourceCommit", {}).get("commitId") == commit_id
+            ]
+            answer = {"committer": {"date": dates[0]}} if dates else None
         if answer is None:
             self.unexpected.append(cmd)
             return done(127, "", "unexpected command")
@@ -1028,6 +1052,7 @@ class Harness:
         with ExitStack() as stack:
             for module in (config, github, ado, gitlab, launcher, sweep):
                 stack.enter_context(mock.patch.object(module, "run", self.fake.run, create=True))
+            stack.enter_context(mock.patch.object(sweep, "datetime", Clock, create=True))
             stack.enter_context(mock.patch("time.sleep"))
             stack.enter_context(mock.patch.dict(os.environ))
             os.environ.pop("AZURE_CONFIG_DIR", None)

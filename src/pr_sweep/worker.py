@@ -43,6 +43,7 @@ SETTING_KEYS = (
     "inbox_profile",
     "receive_prompt",
     "review_prompt",
+    "review_max_age_days",
     "ignore_logins",
     "ignore_checks",
     "gitlab_hosts",
