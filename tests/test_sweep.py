@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -17,6 +18,7 @@ from harness import (
     HEAD_DATE,
     LEDGER_NAME,
     LEDGER_ORG_URL,
+    NOW,
     SHOP_ORG,
     LEDGER_REPO,
     OLD_HEAD,
@@ -3457,12 +3459,12 @@ def test_an_old_github_pr_waiting_on_the_author_stays_out_until_a_push_and_then_
 
 @pytest.mark.parametrize(
     ("committed", "skipped"),
-    [("2026-12-05T11:00:00Z", True), ("2026-12-05T13:00:00Z", False)],
+    [(NOW - timedelta(days=7, hours=1), True), (NOW - timedelta(days=7) + timedelta(hours=1), False)],
     ids=["an hour past the window", "an hour inside it"],
 )
 def test_the_window_is_counted_back_from_the_run_time(h, committed, skipped):
     url = pr_url("acme/revs", 1)
-    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, committed=committed)])
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, committed=committed.isoformat())])
     assert h.run() == 0, h.out
     assert (h.route_lines(url) == [f"{url} skip: older than 7 days"]) is skipped
 
