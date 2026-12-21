@@ -23,6 +23,7 @@ GITLAB_REMOTES = (
 INBOX_MODES = ("overall", "per_profile")
 FREQUENCY_BOUNDS = (1, 1440)
 RESEND_DAYS_BOUNDS = (1, 365)
+REVIEW_AGE_BOUNDS = (0, 365)
 
 DEFAULT_RECEIVE_PROMPT = (
     "Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.\n\n"
@@ -100,6 +101,7 @@ class Config:
     followup_dry_run: bool = True
     followup_resend_days: int = 3
     followup_resend_when_closed: bool = False
+    review_max_age_days: int = 7
 
 
 def parse_remote(url: str, gitlab_hosts: Sequence[str] = ()) -> tuple[str, dict[str, str]] | None:
@@ -269,6 +271,7 @@ def load(settings: dict[str, Any]) -> Config:
     defaults = Config()
     low, high = FREQUENCY_BOUNDS
     resend_low, resend_high = RESEND_DAYS_BOUNDS
+    age_low, age_high = REVIEW_AGE_BOUNDS
     cfg = Config(
         frequency_minutes=min(max(low, _count(settings.get("frequency_minutes"), defaults.frequency_minutes)), high),
         dry_run=_flag(settings.get("dry_run"), default=defaults.dry_run),
@@ -290,6 +293,9 @@ def load(settings: dict[str, Any]) -> Config:
         ),
         followup_resend_when_closed=_flag(
             settings.get("followup_resend_when_closed"), default=defaults.followup_resend_when_closed
+        ),
+        review_max_age_days=min(
+            max(age_low, _count(settings.get("review_max_age_days"), defaults.review_max_age_days)), age_high
         ),
     )
     cfg.ignore_logins = _strings(settings.get("ignore_logins"), cfg.ignore_logins)

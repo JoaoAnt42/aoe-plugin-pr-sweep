@@ -29,6 +29,7 @@ Then set it up in `config.toml` (see [Setting it up in `config.toml`](#setting-i
 | `dry_run` | on | Computes everything and lists what it would do, but launches nothing and records nothing as sent. |
 | `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
 | `review_prompt` | `Review the pull request {url}. Draft your review, show it, and go on to the next; post nothing until the user says so. Never check out its branch in this checkout. Run its code (tests, builds, scripts) only if the PR's author_association in the GitHub API is OWNER, MEMBER or COLLABORATOR, and then in a git worktree of its own; otherwise, and for every Azure DevOps or GitLab PR, review the diff only and say so.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
+| `review_max_age_days` | 7 | Skips other people's PRs whose newest commit is older than this many days. They show as `skip: older than <n> days`. 0 reviews PRs of any age (0 to 365). |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. Globs on the plain login: GitHub App logins have no `[bot]` suffix, so list them as `coderabbitai`. See below. |
 | `ignore_checks` | empty | Names of checks that don't count when deciding if CI is red. GitHub only. Globs on the check name. See below. |
 | `gh_path` | `gh` | The `gh` executable to run. |
