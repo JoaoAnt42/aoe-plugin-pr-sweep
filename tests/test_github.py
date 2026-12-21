@@ -633,7 +633,8 @@ def test_a_mistyped_commit_id_fails_that_pr_before_any_checks_lookup(gh, repo):
     prs, failures, _ = github.list_mine(repo, ignoring([TESSL]), TOKEN)
 
     assert [pr.url for pr in prs] == [pr_url(WIDGETS, 2)]
-    assert [failure.startswith(pr_url(WIDGETS, 1) + ": ") for failure in failures] == [True]
+    assert len(failures) == 1
+    assert failures[0].startswith(pr_url(WIDGETS, 1) + ": ")
     assert gh.check_lookups() == []
 
 
