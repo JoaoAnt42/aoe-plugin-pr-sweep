@@ -1,7 +1,7 @@
 import json
 import re
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -18,6 +18,8 @@ HEAD_DATE = "2026-12-10T10:00:00Z"
 AFTER = "2026-12-10T11:00:00Z"
 OLD_HEAD = "ab" * 20
 TOKEN = "tok-me"
+CUTOFF = datetime.fromisoformat(HEAD_DATE) - timedelta(days=7)
+STALE_DATE = (CUTOFF - timedelta(seconds=1)).isoformat()
 
 
 def pr_url(repo, number):
@@ -129,7 +131,17 @@ def review_thread(resolved, first, last):
     }
 
 
-def review_node(number, *, draft=False, author="rev-a", bot=False, reviews=(), review_threads=(), more_threads=False):
+def review_node(
+    number,
+    *,
+    draft=False,
+    author="rev-a",
+    bot=False,
+    reviews=(),
+    review_threads=(),
+    more_threads=False,
+    committed=HEAD_DATE,
+):
     return {
         "id": f"PR_{number}",
         "url": pr_url(WIDGETS, number),
@@ -140,6 +152,7 @@ def review_node(number, *, draft=False, author="rev-a", bot=False, reviews=(), r
         "isCrossRepository": False,
         "headRepository": {"nameWithOwner": WIDGETS},
         "author": author_of(author, bot),
+        "commits": {"nodes": [{"commit": {"committedDate": committed}}]},
         "reviewThreads": {
             "pageInfo": {"hasNextPage": more_threads},
             "nodes": [review_thread(*found) for found in review_threads],
@@ -736,3 +749,89 @@ def test_a_review_waits_on_the_author_only_while_a_thread_i_started_has_my_comme
     assert [(review.url, review.skip, review.held) for review in reviews] == [
         (pr_url(WIDGETS, 1), expected, case in HELD_CASES)
     ]
+
+
+AGED_CASES = {**THREAD_CASES, "bot author": (dict(author="renovate[bot]"), "bot")}
+
+
+@pytest.mark.parametrize(
+    ("case", "kwargs", "expected"),
+    [(case, kwargs, expected) for case, (kwargs, expected) in AGED_CASES.items()],
+    ids=AGED_CASES,
+)
+def test_a_review_inside_the_window_keeps_its_result_when_a_cutoff_is_set(gh, repo, case, kwargs, expected):
+    gh.answer = search_answer([review_node(1, **kwargs)])
+
+    reviews, failures = github.list_others(repo, Config(), TOKEN, CUTOFF)
+
+    assert failures == []
+    assert [(review.url, review.skip, review.held) for review in reviews] == [
+        (pr_url(WIDGETS, 1), expected, case in HELD_CASES)
+    ]
+
+
+@pytest.mark.parametrize(("kwargs", "expected"), list(AGED_CASES.values()), ids=AGED_CASES)
+def test_a_review_past_the_cutoff_is_skipped_as_old_before_any_other_reason_and_thread_call(gh, repo, kwargs, expected):
+    gh.answer = search_answer([review_node(1, committed=STALE_DATE, **kwargs)])
+
+    reviews, failures = github.list_others(repo, Config(review_max_age_days=7), TOKEN, cutoff=CUTOFF)
+
+    assert failures == []
+    why = expected if expected in ("draft", "bot") else "older than 7 days"
+    assert [(review.url, review.sha, review.skip, review.held) for review in reviews] == [
+        (pr_url(WIDGETS, 1), head_of(1), why, False)
+    ]
+    [(cmd, _)] = gh.graphql()
+    assert "commits(last: 1) { nodes { commit { committedDate } } }" in " ".join(cmd)
+
+
+def test_a_review_whose_newest_commit_is_exactly_at_the_cutoff_is_reviewed(gh, repo):
+    gh.answer = search_answer([review_node(1, committed=CUTOFF.isoformat())])
+
+    reviews, failures = github.list_others(repo, Config(), TOKEN, cutoff=CUTOFF)
+
+    assert failures == []
+    assert [(review.url, review.skip) for review in reviews] == [(pr_url(WIDGETS, 1), None)]
+
+
+def test_a_review_without_a_cutoff_never_reads_the_commit_date(gh, repo):
+    gh.answer = search_answer([{**review_node(1), "commits": "garbled"}, review_node(2, committed="not a date")])
+
+    reviews, failures = github.list_others(repo, Config(), TOKEN, cutoff=None)
+
+    assert failures == []
+    assert [(review.url, review.skip) for review in reviews] == [(pr_url(WIDGETS, n), None) for n in (1, 2)]
+
+
+def without_commit_date(node):
+    node["commits"]["nodes"][0]["commit"].pop("committedDate")
+    return node
+
+
+BAD_COMMIT_DATES = {
+    "no commits": lambda node: {**node, "commits": {"nodes": []}},
+    "no commits field": lambda node: {key: value for key, value in node.items() if key != "commits"},
+    "commit without a date": without_commit_date,
+    "date null": lambda node: {**node, "commits": {"nodes": [{"commit": {"committedDate": None}}]}},
+    "date not a string": lambda node: {**node, "commits": {"nodes": [{"commit": {"committedDate": 1765360800}}]}},
+    "date without a timezone": lambda node: {
+        **node,
+        "commits": {"nodes": [{"commit": {"committedDate": "2026-12-10T10:00:00"}}]},
+    },
+    "date not a date": lambda node: {
+        **node,
+        "commits": {"nodes": [{"commit": {"committedDate": "last tuesday"}}]},
+    },
+}
+
+
+@pytest.mark.parametrize("damage", BAD_COMMIT_DATES.values(), ids=list(BAD_COMMIT_DATES))
+def test_a_review_whose_commit_date_cannot_be_read_fails_only_that_pr(gh, repo, damage):
+    gh.answer = search_answer([damage(review_node(1)), review_node(2)])
+
+    reviews, failures = github.list_others(repo, Config(), TOKEN, cutoff=CUTOFF)
+
+    assert [(review.url, review.skip) for review in reviews] == [(pr_url(WIDGETS, 2), None)]
+    assert len(failures) == 1
+    assert failures[0].startswith(pr_url(WIDGETS, 1) + ": ")
+    assert failures[0].removeprefix(pr_url(WIDGETS, 1) + ": ").strip()

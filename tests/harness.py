@@ -183,6 +183,7 @@ def review_node(
     fork=None,
     review_threads=(),
     more_threads=False,
+    committed=HEAD_DATE,
 ):
     return {
         "id": f"PR_{repo}#{number}",
@@ -194,6 +195,7 @@ def review_node(
         "isCrossRepository": fork is not None,
         "headRepository": {"nameWithOwner": fork or repo},
         "author": author_of(author),
+        "commits": {"nodes": [{"commit": {"committedDate": committed}}]},
         "reviewThreads": {
             "pageInfo": {"hasNextPage": more_threads},
             "nodes": [review_thread(*found) for found in review_threads],
@@ -287,8 +289,10 @@ def ado_pr(
     generation=0,
     creator=ME_SHOP,
     fork=False,
+    committed=HEAD_DATE,
 ):
     return {
+        "_committed": committed,
         **({"forkSource": {"repository": {"name": f"fork-of-{SHOP_REPO}"}}} if fork else {}),
         "pullRequestId": number,
         "isDraft": draft,
@@ -378,6 +382,7 @@ def glab_mr(
     discussions=(),
     fork=None,
     gone=False,
+    committed=HEAD_DATE,
 ):
     mr = glab_fixture("mr_2.json", host, path)
     sha = head_of(number)
@@ -404,7 +409,7 @@ def glab_mr(
     approvals = glab_fixture("approvals_2.json", host, path)
     template = approvals["approved_by"][0]
     approvals["approved_by"] = [{**template, "user": {**template["user"], "username": login}} for login in approvers]
-    commit = {**glab_fixture("commit_1.json", host, path), "id": sha, "committed_date": HEAD_DATE}
+    commit = {**glab_fixture("commit_1.json", host, path), "id": sha, "committed_date": committed}
     return {
         "mr": mr,
         "discussions": list(discussions),
@@ -476,6 +481,7 @@ class Fake:
         self.az_review_prs = {}
         self.az_policies = {}
         self.az_threads = {}
+        self.az_commits = {}
         self.az_calls = []
         self.glab_users = {}
         self.glab_mrs = {}
@@ -665,6 +671,21 @@ class Fake:
         elif cmd[:3] == ["az", "devops", "invoke"] and "pullRequestThreads" in text:
             found = re.search(r"pullRequestId=(\d+)", text)
             answer = self.az_threads.get(int(found.group(1)) if found else 0, threads_answer())
+        elif cmd[:3] == ["az", "devops", "invoke"] and option(cmd, "--resource") == "commits":
+            commit_id = next(part.removeprefix("commitId=") for part in cmd if part.startswith("commitId="))
+            answer = self.az_commits.get(commit_id)
+            if answer is None:
+                listed = [*self.az_prs.values(), *self.az_review_prs.values()]
+                dates = [
+                    node["_committed"]
+                    for nodes in listed
+                    if isinstance(nodes, list)
+                    for node in nodes
+                    if isinstance(node, dict)
+                    and "_committed" in node
+                    and node.get("lastMergeSourceCommit", {}).get("commitId") == commit_id
+                ]
+                answer = {"committer": {"date": dates[0]}} if dates else None
         if answer is None:
             self.unexpected.append(cmd)
             return done(127, "", "unexpected command")
