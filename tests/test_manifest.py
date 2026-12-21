@@ -26,6 +26,19 @@ def test_the_frequency_bounds_match_the_manifest():
     assert (SETTINGS["frequency_minutes"]["min"], SETTINGS["frequency_minutes"]["max"]) == config.FREQUENCY_BOUNDS
 
 
+def test_the_review_max_age_is_an_integer_defaulting_to_7_within_the_review_age_bounds():
+    setting = SETTINGS["review_max_age_days"]
+    assert setting["type"] == "integer"
+    assert setting["default"] == 7
+    assert (setting["min"], setting["max"]) == config.REVIEW_AGE_BOUNDS
+
+
+def test_the_guide_settings_table_lists_the_review_max_age_with_its_default():
+    guide = (Path(__file__).resolve().parent.parent / "docs" / "guide.md").read_text()
+    rows = [line.split("|")[1:3] for line in guide.splitlines() if line.startswith("| `review_max_age_days`")]
+    assert [(key.strip(), default.strip()) for key, default in rows] == [("`review_max_age_days`", "7")]
+
+
 def test_the_merge_command_setting_says_url_is_replaced():
     merge = next(field for field in SETTINGS["repos"]["fields"] if field["key"] == "merge_command")
     assert "{url}" in merge["description"]
