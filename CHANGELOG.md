@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.9.0...v0.10.0) (2026-12-21)
+
+
+### Features
+
+* skip reviews of PRs with no commit in over 7 days ([#54](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/54)) ([545f4ed](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/545f4ed590a4630ec3a2da5fae4d5e2b8727d7b2))
+
 ## [0.9.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.8.0...v0.9.0) (2026-12-21)
 
 
