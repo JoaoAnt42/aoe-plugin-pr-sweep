@@ -152,6 +152,13 @@ type = "string_list"
 default = ["*[bot]"]
 
 [[settings]]
+key = "ignore_checks"
+label = "Ignored checks"
+description = "Names of checks that don't count when deciding if CI is red. GitHub only. Globs allowed, case-insensitive."
+type = "string_list"
+default = []
+
+[[settings]]
 key = "gitlab_hosts"
 label = "GitLab hosts"
 description = "Hosts whose origin remotes count as GitLab, for example a self-managed server. Case-insensitive. Empty means no GitLab repositories."

@@ -44,6 +44,7 @@ SETTING_KEYS = (
     "receive_prompt",
     "review_prompt",
     "ignore_logins",
+    "ignore_checks",
     "gitlab_hosts",
     "launch_cap",
     "ci_rounds",
