@@ -487,6 +487,7 @@ class Fake:
         self.az_review_prs = {}
         self.az_policies = {}
         self.az_threads = {}
+        self.az_iterations = {}
         self.az_calls = []
         self.glab_users = {}
         self.glab_mrs = {}
@@ -676,6 +677,9 @@ class Fake:
         elif cmd[:3] == ["az", "devops", "invoke"] and "pullRequestThreads" in text:
             found = re.search(r"pullRequestId=(\d+)", text)
             answer = self.az_threads.get(int(found.group(1)) if found else 0, threads_answer())
+        elif cmd[:3] == ["az", "devops", "invoke"] and "pullRequestIterations" in text:
+            found = re.search(r"pullRequestId=(\d+)", text)
+            answer = self.az_iterations.get(int(found.group(1)) if found else 0)
         elif cmd[:3] == ["az", "devops", "invoke"] and option(cmd, "--resource") == "commits":
             commit_id = next(part.removeprefix("commitId=") for part in cmd if part.startswith("commitId="))
             listed = [*self.az_prs.values(), *self.az_review_prs.values()]

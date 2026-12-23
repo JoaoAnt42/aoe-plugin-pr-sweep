@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import harness
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
 from pr_sweep.models import Item, Thread
@@ -557,3 +558,244 @@ def test_a_review_whose_commit_date_cannot_be_read_fails_only_that_pr(az, repo, 
     assert len(failures) == 1
     assert failures[0].startswith(f"{pr_url(1)}: ")
     assert failures[0].removeprefix(f"{pr_url(1)}: ").strip()
+
+
+WAITING_CUTOFF = harness.NOW - timedelta(days=30)
+WAITING_COMMIT = "2026-12-05T08:00:00Z"
+AGED_29_DAYS = (harness.NOW - timedelta(days=29)).isoformat()
+AGED_31_DAYS = (harness.NOW - timedelta(days=31)).isoformat()
+FIRST_PUSH = "2026-12-06T08:00:00.1151543Z"
+LAST_PUSH = "2026-12-10T10:00:00.5034305Z"
+BEFORE_PUSH = "2026-12-10T09:00:00.77Z"
+AFTER_PUSH = "2026-12-10T11:00:00.453Z"
+
+
+def identity(unique, display=None):
+    return {"id": f"id-{unique}", **harness.person(unique, display)}
+
+
+MY_ID = identity(harness.ME_SHOP)
+THEIR_ID = identity("rev-a@shop.example")
+AUTHOR_ID = identity("dev-x@shop.example")
+BUILD_ID = identity("Build\\00000000-0000-0000-0000-000000000000", harness.BUILD_BOT["displayName"])
+
+
+def voting(who, vote):
+    return {**who, "vote": vote}
+
+
+def remark(cid, who, at):
+    return {**harness.comment(cid, who), "publishedDate": at}
+
+
+def said(tid, *remarks):
+    comments = [remark(cid, who, at) for cid, (who, at) in enumerate(remarks, 1)]
+    return {**harness.thread(tid, comments), "publishedDate": comments[0]["publishedDate"], "properties": {}}
+
+
+def system_thread(tid, kind, who, at, **properties):
+    return {
+        "id": tid,
+        "isDeleted": False,
+        "publishedDate": at,
+        "properties": {
+            key: {"$type": "System.String", "$value": value}
+            for key, value in {"CodeReviewThreadType": kind, **properties}.items()
+        },
+        "comments": [{**remark(1, who, at), "commentType": "system"}],
+    }
+
+
+def voted(tid, who, vote, at):
+    return system_thread(tid, "VoteUpdate", who, at, CodeReviewVoteResult=str(vote))
+
+
+def iterations_answer(*dates):
+    return {
+        "count": len(dates),
+        "value": [{"id": n, "createdDate": at, "updatedDate": at, "reason": "push"} for n, at in enumerate(dates, 1)],
+    }
+
+
+def waiting_pr(number, *, title="Rename widget", author=AUTHOR_ID, committed=WAITING_COMMIT, **kwargs):
+    return {**harness.ado_review(number, title=title, committed=committed, **kwargs), "createdBy": author}
+
+
+@pytest.fixture
+def h(tmp_path, monkeypatch):
+    found = harness.Harness(tmp_path)
+    monkeypatch.setattr(ado, "run", found.fake.run)
+    return found
+
+
+def list_waiting(h, prs, threads):
+    h.add_shop(review_only=True, review_prs=prs)
+    for pr in prs:
+        number = pr["pullRequestId"]
+        h.fake.az_threads.setdefault(number, harness.threads_answer(*threads.get(number, [])))
+        h.fake.az_iterations.setdefault(number, iterations_answer(FIRST_PUSH, LAST_PUSH))
+    found = getattr(ado, "list_waiting", None)
+    assert found is not None, "ado.list_waiting is missing"
+    return found(h.repos[0], h.config(), harness.ME_SHOP, WAITING_CUTOFF)
+
+
+WAITING_CASES = {
+    "author, bot, draft and age": (
+        {
+            "by someone else": dict(),
+            "29 days old": dict(committed=AGED_29_DAYS),
+        },
+        {
+            "31 days old": dict(committed=AGED_31_DAYS),
+            "draft": dict(draft=True),
+            "mine": dict(author=MY_ID),
+            "ignored login": dict(author=identity("ci-bot")),
+            "build service": dict(author=BUILD_ID),
+        },
+    ),
+    "my vote and comments": (
+        {
+            "no threads": dict(),
+            "my comment before the last iteration": dict(threads=[said(1, (MY_ID, BEFORE_PUSH))]),
+            "my vote before the last iteration": dict(
+                reviewers=[voting(MY_ID, -5)], threads=[voted(1, MY_ID, -5, BEFORE_PUSH)]
+            ),
+            "my approval before the last iteration": dict(
+                reviewers=[voting(MY_ID, 10)], threads=[voted(1, MY_ID, 10, BEFORE_PUSH)]
+            ),
+            "another's comment after the last iteration": dict(threads=[said(1, (THEIR_ID, AFTER_PUSH))]),
+            "my reviewer change after the last iteration": dict(
+                threads=[system_thread(1, "ReviewersUpdate", MY_ID, AFTER_PUSH)]
+            ),
+        },
+        {
+            "my comment after the last iteration": dict(threads=[said(1, (MY_ID, AFTER_PUSH))]),
+            "my reply after it in an older thread": dict(
+                threads=[said(1, (THEIR_ID, BEFORE_PUSH), (MY_ID, AFTER_PUSH))]
+            ),
+            "my vote after the last iteration": dict(
+                reviewers=[voting(MY_ID, -5)], threads=[voted(1, MY_ID, -5, AFTER_PUSH)]
+            ),
+            "my approval after the last iteration": dict(
+                reviewers=[voting(MY_ID, 10)], threads=[voted(1, MY_ID, 10, AFTER_PUSH)]
+            ),
+        },
+    ),
+    "another reviewer's vote": (
+        {
+            "-5 before the last iteration": dict(
+                reviewers=[voting(THEIR_ID, -5)], threads=[voted(1, THEIR_ID, -5, BEFORE_PUSH)]
+            ),
+            "-10 before the last iteration": dict(
+                reviewers=[voting(THEIR_ID, -10)], threads=[voted(1, THEIR_ID, -10, BEFORE_PUSH)]
+            ),
+            "-5 withdrawn after the last iteration": dict(
+                reviewers=[voting(THEIR_ID, 0)],
+                threads=[voted(1, THEIR_ID, -5, AFTER_PUSH), voted(2, THEIR_ID, 0, AFTER_PUSH)],
+            ),
+        },
+        {
+            "-5 after the last iteration": dict(
+                reviewers=[voting(THEIR_ID, -5)], threads=[voted(1, THEIR_ID, -5, AFTER_PUSH)]
+            ),
+            "-10 after the last iteration": dict(
+                reviewers=[voting(THEIR_ID, -10)], threads=[voted(1, THEIR_ID, -10, AFTER_PUSH)]
+            ),
+            "approval before the last iteration": dict(
+                reviewers=[voting(THEIR_ID, 10)], threads=[voted(1, THEIR_ID, 10, BEFORE_PUSH)]
+            ),
+            "approval with suggestions after it": dict(
+                reviewers=[voting(THEIR_ID, 5)], threads=[voted(1, THEIR_ID, 5, AFTER_PUSH)]
+            ),
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize(("listed", "left_out"), list(WAITING_CASES.values()), ids=list(WAITING_CASES))
+def test_list_waiting_lists_only_the_prs_that_wait_for_my_review(h, listed, left_out):
+    prs, threads = [], {}
+    for number, (name, case) in enumerate({**listed, **left_out}.items(), 1):
+        kwargs = dict(case)
+        threads[number] = kwargs.pop("threads", [])
+        prs.append(waiting_pr(number, title=name, **kwargs))
+
+    found, failures = list_waiting(h, prs, threads)
+
+    assert failures == []
+    assert sorted((pr.url, pr.title, pr.author, pr.committed_at) for pr in found) == sorted(
+        (
+            harness.shop_url(number),
+            name,
+            AUTHOR_ID["uniqueName"],
+            datetime.fromisoformat(case.get("committed", WAITING_COMMIT)),
+        )
+        for number, (name, case) in enumerate(listed.items(), 1)
+    )
+    assert h.fake.unexpected == []
+
+
+ERROR_BODY = {"message": "TF400813: not authorized", "typeKey": "UnauthorizedRequestException"}
+
+
+def drop_dates(node, *keys):
+    for key in keys:
+        del node[key]
+
+
+def set_dates(node, value, *keys):
+    for key in keys:
+        node[key] = value
+
+
+BAD_THREADS = {
+    "threads error body": lambda answer: ERROR_BODY,
+    "threads value not a list": lambda answer: answer.update(value=None),
+    "thread without comments": lambda answer: answer["value"][0].pop("comments"),
+    "comments not a list": lambda answer: answer["value"][0].update(comments="none"),
+    "comment without a type": lambda answer: answer["value"][0]["comments"][0].pop("commentType"),
+    "comment without an author": lambda answer: answer["value"][0]["comments"][0].pop("author"),
+    "comment without a date": lambda answer: (
+        drop_dates(answer["value"][0], "publishedDate"),
+        drop_dates(answer["value"][0]["comments"][0], "publishedDate"),
+    ),
+    "vote without a date": lambda answer: (
+        drop_dates(answer["value"][1], "publishedDate"),
+        drop_dates(answer["value"][1]["comments"][0], "publishedDate"),
+    ),
+    "vote date not a string": lambda answer: (
+        set_dates(answer["value"][1], 5, "publishedDate"),
+        set_dates(answer["value"][1]["comments"][0], 5, "publishedDate"),
+    ),
+}
+BAD_ITERATIONS = {
+    "iterations error body": lambda answer: ERROR_BODY,
+    "iterations value not a list": lambda answer: answer.update(value=None),
+    "iteration without a date": lambda answer: drop_dates(answer["value"][-1], "createdDate", "updatedDate"),
+    "iteration date not a string": lambda answer: set_dates(answer["value"][-1], 5, "createdDate", "updatedDate"),
+}
+
+
+@pytest.mark.parametrize(
+    ("resource", "damage"),
+    [("az_threads", damage) for damage in BAD_THREADS.values()]
+    + [("az_iterations", damage) for damage in BAD_ITERATIONS.values()],
+    ids=[*BAD_THREADS, *BAD_ITERATIONS],
+)
+def test_list_waiting_records_an_error_for_a_malformed_threads_or_iterations_answer(h, resource, damage):
+    answers = {
+        "az_threads": harness.threads_answer(said(1, (MY_ID, BEFORE_PUSH)), voted(2, MY_ID, -5, BEFORE_PUSH)),
+        "az_iterations": iterations_answer(FIRST_PUSH, LAST_PUSH),
+    }
+    replaced = damage(answers[resource])
+    if replaced is ERROR_BODY:
+        answers[resource] = ERROR_BODY
+    for name, answer in answers.items():
+        getattr(h.fake, name)[1] = answer
+
+    found, failures = list_waiting(h, [waiting_pr(1, reviewers=[voting(MY_ID, -5)]), waiting_pr(2)], {})
+
+    assert [pr.url for pr in found] == [harness.shop_url(2)]
+    assert len(failures) == 1
+    assert failures[0].startswith(harness.shop_url(1) + ": ")
+    assert h.fake.unexpected == []
