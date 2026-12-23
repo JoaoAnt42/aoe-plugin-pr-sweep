@@ -46,3 +46,10 @@ class Review(NamedTuple):
     sha: str
     skip: str | None
     held: bool = False
+
+
+class Waiting(NamedTuple):
+    url: str
+    title: str
+    author: str
+    committed_at: datetime
