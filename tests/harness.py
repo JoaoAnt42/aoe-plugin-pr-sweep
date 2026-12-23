@@ -4,7 +4,7 @@ import os
 import re
 import traceback
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -24,6 +24,9 @@ ACCOUNT = "me-dev"
 WIDGETS = "acme/widgets"
 READY_KEY = "ready:work"
 OLD_HEAD = "ab" * 20
+WAITING_CUTOFF = NOW - timedelta(days=30)
+AGED_29_DAYS = (NOW - timedelta(days=29)).isoformat()
+AGED_31_DAYS = (NOW - timedelta(days=31)).isoformat()
 IGNORE_LOGINS = ["*[bot]", "ci-bot", "scan-*", "linkbot"]
 RECEIVE_PROMPT = "Work through the feedback on {url} ({repo}).\n\nNew feedback since the last round:\n{items}"
 REVIEW_PROMPT = "Review {url} in {repo}."
@@ -213,6 +216,28 @@ def review_node(
                 for who, state, oid in reviews
             ],
         },
+    }
+
+
+def listable_node(number, repo="acme/revs", *, title="Rename widget", decision=None, comments=(), **kwargs):
+    return {
+        **review_node(number, repo, **kwargs),
+        "title": title,
+        "reviewDecision": decision,
+        "comments": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [
+                {"id": f"c{number}-{at}", "author": author_of(who), "body": "note", "createdAt": created}
+                for at, (who, created) in enumerate(comments)
+            ],
+        },
+    }
+
+
+def iterations_answer(*dates):
+    return {
+        "count": len(dates),
+        "value": [{"id": n, "createdDate": at, "updatedDate": at, "reason": "push"} for n, at in enumerate(dates, 1)],
     }
 
 

@@ -90,8 +90,8 @@ A PR is listed when all of this is true:
 - Someone else wrote it, and not a bot.
 - It isn't a draft.
 - Its newest commit is under 30 days old. `review_max_age_days` doesn't change this.
-- On GitHub, its review decision isn't approved. You haven't reviewed or approved its current head, and you haven't commented on it since its newest commit. No other reviewer has requested changes on its current head.
-- On Azure DevOps, nobody else has an approving vote on it. You haven't voted or commented since its last push. No other reviewer has voted to wait or rejected it since then.
+- On GitHub, its review decision isn't approved. Where there's no review decision, nobody else's latest review approves it. You haven't reviewed or approved its current head, and you haven't commented on it since its newest commit. No other reviewer has requested changes on its current head.
+- On Azure DevOps, nobody else has an approving vote on it. A team's vote doesn't count as approving or rejecting. You haven't voted or commented since its last push. No other reviewer has voted to wait or rejected it since then.
 
 GitHub gives only the date of a commit, not of the push. A commit made before your comment and pushed after it stays hidden until the next one.
 
@@ -428,7 +428,7 @@ State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-
 
 - `state.json` records what has been sent, so a PR isn't sent twice. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `status.json` holds the last and next run times and the last run's lines.
-- `to-review.json` holds the [PRs that wait for your review](#prs-that-wait-for-your-review). Each run replaces it whole. It is only written when a repository has `worklog_project` set.
+- `to-review.json` holds the [PRs that wait for your review](#prs-that-wait-for-your-review). Each run replaces it whole. It is only written when a repository has `worklog_project` set. When none has it any more, an existing file is replaced with an empty list.
 - `state.json` also has a `stalled:<profile>:<session id>` key for each stalled session already sent. Its value is the list of reasons sent. The key is dropped when the session is no longer stalled, or when its profile is no longer configured.
 - `followups.json` records what the follow-up job sent. It maps `<source name>:<id>` to a list of `<when>`, a NUL character, then `<what>`. A sibling key `<source name>:<id>@sent` holds a one-item list with the ISO time of the last delivery, with an offset. A missing or unreadable time counts as unknown. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `followups-status.json` holds the same for the follow-up job.

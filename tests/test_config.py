@@ -438,4 +438,4 @@ def test_a_repo_item_keeps_its_worklog_project_which_is_empty_by_default(tmp_pat
 
     cfg = config.load({"repos": [{**item(path), "worklog_project": "Acme"}, item(path)]})
 
-    assert [getattr(repo, "worklog_project", None) for repo in cfg.repos] == ["Acme", ""]
+    assert [repo.worklog_project for repo in cfg.repos] == ["Acme", ""]

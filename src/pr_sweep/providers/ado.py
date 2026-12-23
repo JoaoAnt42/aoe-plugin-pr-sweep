@@ -235,9 +235,11 @@ def commit_date(repo: Repo, sha: str) -> datetime:
     return moment(typed(answer, dict, "committer"), "date")
 
 
-def reviewer_votes(node: Any) -> list[tuple[str, int]]:
+def reviewer_votes(node: Any, *, teams: bool = True) -> list[tuple[str, int]]:
     return [
-        (typed(item, str, "uniqueName").lower(), typed(item, int, "vote")) for item in typed(node, list, "reviewers")
+        (typed(item, str, "uniqueName").lower(), typed(item, int, "vote"))
+        for item in typed(node, list, "reviewers")
+        if teams or item.get("isContainer") is not True
     ]
 
 
@@ -295,6 +297,8 @@ def ado_activity(repo: Repo, number: int) -> list[tuple[str, bool, datetime]]:
         kind = (thread.get("properties") or {}).get("CodeReviewThreadType") or {}
         vote = kind.get("$value") == "VoteUpdate"
         for comment in typed(thread, list, "comments"):
+            if comment.get("isDeleted"):
+                continue
             if typed(comment, str, "commentType") != "system" or vote:
                 author = typed(comment, str, "author", "uniqueName").lower()
                 found.append((author, vote, moment(comment, "publishedDate")))
@@ -311,7 +315,7 @@ def read_ado_waiting(  # noqa: PLR0913, PLR0917
     mine = user.lower()
     if typed(node, bool, "isDraft") or creator.lower() == mine or bot:
         return None
-    votes = reviewer_votes(node)
+    votes = reviewer_votes(node, teams=False)
     if any(who != mine and vote in APPROVING_VOTES for who, vote in votes):
         return None
     committed = commit_date(repo, typed(node, str, "lastMergeSourceCommit", "commitId"))

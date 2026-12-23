@@ -560,10 +560,7 @@ def test_a_review_whose_commit_date_cannot_be_read_fails_only_that_pr(az, repo, 
     assert failures[0].removeprefix(f"{pr_url(1)}: ").strip()
 
 
-WAITING_CUTOFF = harness.NOW - timedelta(days=30)
 WAITING_COMMIT = "2026-12-05T08:00:00Z"
-AGED_29_DAYS = (harness.NOW - timedelta(days=29)).isoformat()
-AGED_31_DAYS = (harness.NOW - timedelta(days=31)).isoformat()
 FIRST_PUSH = "2026-12-06T08:00:00.1151543Z"
 LAST_PUSH = "2026-12-10T10:00:00.5034305Z"
 BEFORE_PUSH = "2026-12-10T09:00:00.77Z"
@@ -577,11 +574,20 @@ def identity(unique, display=None):
 MY_ID = identity(harness.ME_SHOP)
 THEIR_ID = identity("rev-a@shop.example")
 AUTHOR_ID = identity("dev-x@shop.example")
+TEAM_ID = identity("vstfs:///Classification/TeamProject/00000000\\Reviewers", "[Shop]\\Reviewers")
 BUILD_ID = identity("Build\\00000000-0000-0000-0000-000000000000", harness.BUILD_BOT["displayName"])
 
 
 def voting(who, vote):
     return {**who, "vote": vote}
+
+
+def team(vote):
+    return {**voting(TEAM_ID, vote), "isContainer": True}
+
+
+def deleted_comment(thread):
+    return {**thread, "comments": [{**item, "isDeleted": True} for item in thread["comments"]]}
 
 
 def remark(cid, who, at):
@@ -610,13 +616,6 @@ def voted(tid, who, vote, at):
     return system_thread(tid, "VoteUpdate", who, at, CodeReviewVoteResult=str(vote))
 
 
-def iterations_answer(*dates):
-    return {
-        "count": len(dates),
-        "value": [{"id": n, "createdDate": at, "updatedDate": at, "reason": "push"} for n, at in enumerate(dates, 1)],
-    }
-
-
 def waiting_pr(number, *, title="Rename widget", author=AUTHOR_ID, committed=WAITING_COMMIT, **kwargs):
     return {**harness.ado_review(number, title=title, committed=committed, **kwargs), "createdBy": author}
 
@@ -633,22 +632,22 @@ def list_waiting(h, prs, threads):
     for pr in prs:
         number = pr["pullRequestId"]
         h.fake.az_threads.setdefault(number, harness.threads_answer(*threads.get(number, [])))
-        h.fake.az_iterations.setdefault(number, iterations_answer(FIRST_PUSH, LAST_PUSH))
-    found = getattr(ado, "list_waiting", None)
-    assert found is not None, "ado.list_waiting is missing"
-    return found(h.repos[0], h.config(), harness.ME_SHOP, WAITING_CUTOFF)
+        h.fake.az_iterations.setdefault(number, harness.iterations_answer(FIRST_PUSH, LAST_PUSH))
+    return ado.list_waiting(h.repos[0], h.config(), harness.ME_SHOP, harness.WAITING_CUTOFF)
 
 
 WAITING_CASES = {
     "author, bot, draft and age": (
         {
             "by someone else": dict(),
-            "29 days old": dict(committed=AGED_29_DAYS),
+            "29 days old": dict(committed=harness.AGED_29_DAYS),
+            "30 days old to the second": dict(committed=harness.WAITING_CUTOFF.isoformat()),
         },
         {
-            "31 days old": dict(committed=AGED_31_DAYS),
+            "31 days old": dict(committed=harness.AGED_31_DAYS),
             "draft": dict(draft=True),
             "mine": dict(author=MY_ID),
+            "mine under another casing": dict(author=identity(harness.ME_SHOP.upper())),
             "ignored login": dict(author=identity("ci-bot")),
             "build service": dict(author=BUILD_ID),
         },
@@ -667,6 +666,14 @@ WAITING_CASES = {
             "my reviewer change after the last iteration": dict(
                 threads=[system_thread(1, "ReviewersUpdate", MY_ID, AFTER_PUSH)]
             ),
+            "my comment at the last iteration": dict(threads=[said(1, (MY_ID, LAST_PUSH))]),
+            "my vote at the last iteration": dict(
+                reviewers=[voting(MY_ID, -5)], threads=[voted(1, MY_ID, -5, LAST_PUSH)]
+            ),
+            "my deleted comment after the last iteration": dict(
+                threads=[deleted_comment(said(1, (MY_ID, AFTER_PUSH)))]
+            ),
+            "my comment in a deleted thread": dict(threads=[{**said(1, (MY_ID, AFTER_PUSH)), "isDeleted": True}]),
         },
         {
             "my comment after the last iteration": dict(threads=[said(1, (MY_ID, AFTER_PUSH))]),
@@ -679,6 +686,7 @@ WAITING_CASES = {
             "my approval after the last iteration": dict(
                 reviewers=[voting(MY_ID, 10)], threads=[voted(1, MY_ID, 10, AFTER_PUSH)]
             ),
+            "my comment under another casing": dict(threads=[said(1, (identity(harness.ME_SHOP.upper()), AFTER_PUSH))]),
         },
     ),
     "another reviewer's vote": (
@@ -692,6 +700,14 @@ WAITING_CASES = {
             "-5 withdrawn after the last iteration": dict(
                 reviewers=[voting(THEIR_ID, 0)],
                 threads=[voted(1, THEIR_ID, -5, AFTER_PUSH), voted(2, THEIR_ID, 0, AFTER_PUSH)],
+            ),
+            "a team's approval": dict(reviewers=[team(10)]),
+            "a team's approval with suggestions": dict(reviewers=[team(5)]),
+            "a team's -5 after the last iteration": dict(
+                reviewers=[team(-5)], threads=[voted(1, TEAM_ID, -5, AFTER_PUSH)]
+            ),
+            "a team's -10 after the last iteration": dict(
+                reviewers=[team(-10)], threads=[voted(1, TEAM_ID, -10, AFTER_PUSH)]
             ),
         },
         {
@@ -785,7 +801,7 @@ BAD_ITERATIONS = {
 def test_list_waiting_records_an_error_for_a_malformed_threads_or_iterations_answer(h, resource, damage):
     answers = {
         "az_threads": harness.threads_answer(said(1, (MY_ID, BEFORE_PUSH)), voted(2, MY_ID, -5, BEFORE_PUSH)),
-        "az_iterations": iterations_answer(FIRST_PUSH, LAST_PUSH),
+        "az_iterations": harness.iterations_answer(FIRST_PUSH, LAST_PUSH),
     }
     replaced = damage(answers[resource])
     if replaced is ERROR_BODY:
@@ -799,3 +815,22 @@ def test_list_waiting_records_an_error_for_a_malformed_threads_or_iterations_ans
     assert len(failures) == 1
     assert failures[0].startswith(harness.shop_url(1) + ": ")
     assert h.fake.unexpected == []
+
+
+def test_list_waiting_records_an_error_for_a_pr_with_no_iterations(h):
+    h.fake.az_iterations[1] = harness.iterations_answer()
+
+    found, failures = list_waiting(h, [waiting_pr(1), waiting_pr(2)], {})
+
+    assert [pr.url for pr in found] == [harness.shop_url(2)]
+    assert len(failures) == 1
+    assert failures[0].startswith(harness.shop_url(1) + ": ")
+
+
+def test_a_team_vote_still_holds_back_a_review_launch(h):
+    h.add_shop(review_only=True, review_prs=[waiting_pr(1, reviewers=[team(-5)])])
+
+    [review], failures = ado.list_others(h.repos[0], h.config(), harness.ME_SHOP)
+
+    assert failures == []
+    assert review.skip == "waiting on the author"

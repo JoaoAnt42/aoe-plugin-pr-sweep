@@ -11,6 +11,8 @@ import pytest
 from harness import (
     ACCOUNT,
     AFTER,
+    AGED_29_DAYS,
+    AGED_31_DAYS,
     BEFORE,
     FORK_PATH,
     GH,
@@ -54,7 +56,9 @@ from harness import (
     glab_url,
     ids_of,
     inbox_session,
+    iterations_answer,
     ledger_url,
+    listable_node,
     option,
     person,
     policy,
@@ -4246,15 +4250,6 @@ def test_a_review_only_profile_is_checked_for_stalls_only_when_a_due_review_wait
     assert h.snapshot()[STALL_KEY] == ["the agent exited"]
 
 
-def listable_node(number, repo="acme/revs", **kwargs):
-    return {
-        **review_node(number, repo, **kwargs),
-        "title": "Rename widget",
-        "reviewDecision": None,
-        "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
-    }
-
-
 def for_worklog(h, project, *, review=False):
     h.repos[-1].worklog_project = project
     h.repos[-1].review = review
@@ -4278,13 +4273,13 @@ def listed_urls(entry):
     return [found["url"] for found in entry["prs"]]
 
 
-def waiting_entry(url, author):
+def waiting_entry(url, author, *, opened=False):
     return {
         "url": url,
         "title": "Rename widget",
         "author": author,
         "committed_at": datetime.fromisoformat(HEAD_DATE),
-        "opened": False,
+        "opened": opened,
     }
 
 
@@ -4294,7 +4289,7 @@ def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_i
     author = {"id": "id-dev-x", **person("dev-x@shop.example")}
     h.add_shop(review_only=True, review_prs=[{**ado_review(1), "createdBy": author}])
     for_worklog(h, "Retail")
-    h.fake.az_iterations[1] = {"count": 1, "value": [{"id": 1, "createdDate": HEAD_DATE, "updatedDate": HEAD_DATE}]}
+    h.fake.az_iterations[1] = iterations_answer(HEAD_DATE)
     h.add_repo("acme/unlisted", review_only=True, review_prs=[listable_node(1, "acme/unlisted")])
 
     h.run()
@@ -4304,7 +4299,7 @@ def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_i
             "repo": "acme/revs",
             "project": "Acme",
             "error": None,
-            "prs": [waiting_entry(pr_url("acme/revs", 1), "rev-a")],
+            "prs": [waiting_entry(pr_url("acme/revs", 1), "rev-a", opened=True)],
         },
         SHOP_NAME: {
             "repo": SHOP_NAME,
@@ -4341,9 +4336,7 @@ def test_the_worklog_list_keeps_a_29_day_old_pr_and_drops_a_31_day_old_one_whate
     h, review_max_age_days
 ):
     h.extra["review_max_age_days"] = review_max_age_days
-    nodes = [
-        listable_node(number, committed=(NOW - timedelta(days=days)).isoformat()) for number, days in ((1, 29), (2, 31))
-    ]
+    nodes = [listable_node(1, committed=AGED_29_DAYS), listable_node(2, committed=AGED_31_DAYS)]
     h.add_repo("acme/revs", review_only=True, review_prs=nodes)
     for_worklog(h, "Acme")
 
@@ -4426,3 +4419,74 @@ def test_a_listed_pr_with_a_review_key_in_the_state_is_marked_as_opened(h):
 
     marks = {name: {found["url"]: found["opened"] for found in entry["prs"]} for name, entry in to_review(h).items()}
     assert marks == {"acme/revs": {pr_url("acme/revs", 1): True, pr_url("acme/revs", 2): False}}
+
+
+def opened_marks(h):
+    return {name: {found["url"]: found["opened"] for found in entry["prs"]} for name, entry in to_review(h).items()}
+
+
+def test_a_review_session_opened_in_this_run_is_marked_as_opened_in_its_file(h):
+    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+    for_worklog(h, "Acme", review=True)
+
+    h.run()
+
+    assert opened_marks(h) == {"acme/revs": {pr_url("acme/revs", 1): True}}
+
+
+def test_a_review_key_dropped_during_the_run_still_marks_the_pr_as_opened(h):
+    url = pr_url("acme/revs", 1)
+    node = listable_node(1, review_threads=[(False, ACCOUNT, ACCOUNT)])
+    h.add_repo("acme/revs", review_only=True, review_prs=[node])
+    for_worklog(h, "Acme", review=True)
+    h.write_state({f"review:{url}": [OLD_HEAD]})
+
+    h.run()
+
+    assert f"review:{url}" not in h.snapshot()
+    assert opened_marks(h) == {"acme/revs": {url: True}}
+
+
+@pytest.mark.parametrize("repo_left", [True, False], ids=["no repo has worklog_project", "no repos at all"])
+def test_an_existing_worklog_file_is_emptied_once_no_repo_is_listed(h, repo_left):
+    if repo_left:
+        h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+    h.state_dir.mkdir(parents=True)
+    path = h.state_dir / "to-review.json"
+    path.write_text('{"repos": [{"repo": "acme/revs"}]}')
+
+    assert h.run() == 0
+
+    assert json.loads(path.read_text()) == {"repos": []}
+
+
+@pytest.mark.parametrize("repo_configured", [True, False], ids=["a repo without worklog_project", "no repos at all"])
+def test_no_worklog_file_is_created_when_no_repo_is_listed(h, repo_configured):
+    if repo_configured:
+        h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+
+    assert h.run() == 0
+
+    assert not (h.state_dir / "to-review.json").exists()
+
+
+def test_a_listing_error_gets_a_run_line_and_does_not_mark_the_run_failed(h):
+    h.add_gitlab("group/lab", review_only=True, review_prs=[])
+    for_worklog(h, "Tooling")
+
+    assert h.run() == 0
+
+    assert "group/lab worklog list: listing is not supported on gitlab" in h.lines
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["a listed repo", "no repos at all"])
+def test_a_worklog_file_that_cannot_be_saved_fails_the_run(h, listed):
+    if listed:
+        h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+        for_worklog(h, "Acme")
+    path = h.state_dir / "to-review.json"
+    path.mkdir(parents=True)
+
+    assert h.run() == 1
+
+    assert any(line.startswith(f"cannot save {path}: ") for line in h.lines)

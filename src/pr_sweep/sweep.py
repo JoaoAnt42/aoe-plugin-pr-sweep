@@ -525,11 +525,10 @@ def review_repo(ctx: Context, repo: Repo) -> None:
 
 
 def worklog_entry(ctx: Context, repo: Repo, cutoff: datetime, opened: set[str]) -> dict[str, Any]:
-    found: list[Waiting] = []
     try:
         found, failures = HOSTS[repo.host].waiting(ctx, repo, cutoff)
     except Failed as error:
-        failures = [str(error)]
+        found, failures = [], [str(error)]
     error_text = "; ".join(failures) or None
     if error_text:
         ctx.say(f"{repo.name} worklog list: {error_text}")
@@ -542,7 +541,7 @@ def worklog_entry(ctx: Context, repo: Repo, cutoff: datetime, opened: set[str]) 
 
 def write_worklog(ctx: Context, opened: set[str]) -> None:
     listed = [repo for repo in ctx.cfg.repos if repo.worklog_project]
-    if not listed:
+    if not listed and not (ctx.state_dir / WORKLOG_FILE).exists():
         return
     cutoff = datetime.now(UTC) - timedelta(days=WORKLOG_MAX_AGE_DAYS)
     entries = []
@@ -660,12 +659,21 @@ def check_gate(command: str) -> tuple[bool, str | None]:
     return False, f"gate closed (exit {code}): dry run"
 
 
+def run_without_repos(state_dir: Path, lines: list[str]) -> RunResult:
+    if not lines:
+        lines.append("no repos configured")
+    if (state_dir / WORKLOG_FILE).exists():
+        try:
+            save_state(state_dir, {"repos": []}, WORKLOG_FILE)
+        except Failed as error:
+            return RunResult([*lines, str(error)], 1)
+    return RunResult(lines)
+
+
 def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: False) -> RunResult:
     lines = list(cfg.lines)
     if not cfg.repos:
-        if not lines:
-            lines.append("no repos configured")
-        return RunResult(lines)
+        return run_without_repos(state_dir, lines)
     if cfg.gate and not cfg.dry_run:
         is_open, note = check_gate(cfg.gate)
         if note:
@@ -691,5 +699,5 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
         ctx.say("stopped: the worker is shutting down")
     else:
         send_messages(ctx)
-        write_worklog(ctx, opened)
+        write_worklog(ctx, opened | set(state))
     return RunResult(ctx.lines, ctx.failures)

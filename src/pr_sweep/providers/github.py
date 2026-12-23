@@ -77,10 +77,26 @@ query($q: String!) {
     pageInfo { hasNextPage }
     nodes {
       ... on PullRequest {
-        id url title isDraft reviewDecision headRefOid
+        id url isDraft headRefOid
         author { login __typename }
         commits(last: 1) { nodes { commit { committedDate } } }
-        comments(last: 100) { pageInfo { hasPreviousPage } nodes { id author { login __typename } body createdAt } }
+        reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
+      }
+    }
+  }
+}
+"""
+
+WAITING_QUERY = """
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    pageInfo { hasNextPage }
+    nodes {
+      ... on PullRequest {
+        url title isDraft reviewDecision headRefOid
+        author { login __typename }
+        commits(last: 1) { nodes { commit { committedDate } } }
+        comments(last: 100) { nodes { author { login __typename } createdAt } }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
       }
     }
@@ -302,12 +318,16 @@ def review_votes(node: Any) -> list[tuple[str, str, str | None]]:
     return votes
 
 
-def waiting_on_author(votes: list[tuple[str, str, str | None]], account: str, sha: str) -> bool:
+def latest_of_others(votes: list[tuple[str, str, str | None]], account: str) -> list[tuple[str, str | None]]:
     latest = {}
     for login, state, oid in votes:
         if login.lower() != account.lower() and state != "COMMENTED":
             latest[login] = (state, oid)
-    return any(state == "CHANGES_REQUESTED" and oid == sha for state, oid in latest.values())
+    return list(latest.values())
+
+
+def waiting_on_author(votes: list[tuple[str, str, str | None]], account: str, sha: str) -> bool:
+    return any(state == "CHANGES_REQUESTED" and oid == sha for state, oid in latest_of_others(votes, account))
 
 
 def reviewed_on_head(votes: list[tuple[str, str, str | None]], account: str, sha: str) -> bool:
@@ -386,14 +406,19 @@ def read_waiting(repo: Repo, cfg: Config, node: Any, cutoff: datetime) -> Waitin
     login, typename = author_of(node)
     committed = commit_date(node)
     draft = typed(node, bool, "isDraft")
-    approved = node["reviewDecision"] is not None and typed(node, str, "reviewDecision") == "APPROVED"
+    decision = node["reviewDecision"]
+    approved = decision is not None and typed(node, str, "reviewDecision") == "APPROVED"
     if draft or approved or typename == "Bot" or is_bot(login, cfg.ignore_logins) or committed < cutoff:
         return None
     account = repo.gh_account
     votes = review_votes(node)
     submitted = [vote for vote in votes if vote[1] not in ("PENDING", "DISMISSED")]
+    others = latest_of_others([vote for vote in votes if vote[1] != "PENDING"], account)
+    if decision is None and any(state == "APPROVED" for state, _ in others):
+        return None
     commented = any(
-        note.author.lower() == account.lower() and note.at > committed for note in notes_of(node, "comment")
+        author_of(item)[0].lower() == account.lower() and moment(item, "createdAt") > committed
+        for item in typed(node, list, "comments", "nodes")
     )
     if commented or waiting_on_author(votes, account, sha) or reviewed_on_head(submitted, account, sha):
         return None
@@ -401,6 +426,6 @@ def read_waiting(repo: Repo, cfg: Config, node: Any, cutoff: datetime) -> Waitin
 
 
 def list_waiting(repo: Repo, cfg: Config, token: str, cutoff: datetime) -> tuple[list[Waiting], list[str]]:
-    nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:", token)
+    nodes = search_nodes(repo, cfg, WAITING_QUERY, "-author:", token)
     waiting, failures, _ = collect(nodes, github_url, lambda node, _: read_waiting(repo, cfg, node, cutoff))
     return waiting, failures

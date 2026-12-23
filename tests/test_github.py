@@ -838,24 +838,8 @@ def test_a_review_whose_commit_date_cannot_be_read_fails_only_that_pr(gh, repo, 
     assert failures[0].removeprefix(pr_url(WIDGETS, 1) + ": ").strip()
 
 
-WAITING_CUTOFF = harness.NOW - timedelta(days=30)
-AGED_29_DAYS = (harness.NOW - timedelta(days=29)).isoformat()
-AGED_31_DAYS = (harness.NOW - timedelta(days=31)).isoformat()
-
-
-def waiting_node(number, *, title="Rename widget", decision=None, comments=(), **kwargs):
-    return {
-        **harness.review_node(number, WIDGETS, **kwargs),
-        "title": title,
-        "reviewDecision": decision,
-        "comments": {
-            "pageInfo": {"hasPreviousPage": False},
-            "nodes": [
-                {"id": f"c{number}-{at}", "author": harness.author_of(who), "body": "note", "createdAt": created}
-                for at, (who, created) in enumerate(comments)
-            ],
-        },
-    }
+def waiting_node(number, **kwargs):
+    return harness.listable_node(number, WIDGETS, **kwargs)
 
 
 @pytest.fixture
@@ -867,9 +851,7 @@ def h(tmp_path, monkeypatch):
 
 def list_waiting(h, answer):
     h.add_repo(review_only=True, review_prs=answer)
-    found = getattr(github, "list_waiting", None)
-    assert found is not None, "github.list_waiting is missing"
-    return found(h.repos[0], h.config(), TOKEN, WAITING_CUTOFF)
+    return github.list_waiting(h.repos[0], h.config(), TOKEN, harness.WAITING_CUTOFF)
 
 
 WAITING_CASES = {
@@ -877,10 +859,11 @@ WAITING_CASES = {
         {
             "review required": dict(decision="REVIEW_REQUIRED"),
             "changes required": dict(decision="CHANGES_REQUESTED"),
-            "29 days old": dict(committed=AGED_29_DAYS),
+            "29 days old": dict(committed=harness.AGED_29_DAYS),
+            "30 days old to the second": dict(committed=harness.WAITING_CUTOFF.isoformat()),
         },
         {
-            "31 days old": dict(committed=AGED_31_DAYS),
+            "31 days old": dict(committed=harness.AGED_31_DAYS),
             "draft": dict(draft=True),
             "bot account": dict(author=harness.Bot("dependabot")),
             "ignored login": dict(author="ci-bot"),
@@ -895,24 +878,45 @@ WAITING_CASES = {
             "another's comment after the newest commit": dict(comments=[("rev-b", harness.AFTER)]),
             "my pending review": dict(reviews=[(ACCOUNT, "PENDING", head_of(1))]),
             "my dismissed approval": dict(reviews=[(ACCOUNT, "DISMISSED", head_of(1))]),
+            "my comment at the newest commit date": dict(comments=[(ACCOUNT, HEAD_DATE)]),
         },
         {
             "my review on this head": dict(reviews=[(ACCOUNT, "COMMENTED", head_of(1))]),
             "my approval on this head": dict(reviews=[(ACCOUNT, "APPROVED", head_of(1))]),
             "my comment after the newest commit": dict(comments=[(ACCOUNT, harness.AFTER)]),
+            "my comment under another casing": dict(comments=[(ACCOUNT.upper(), harness.AFTER)]),
+            "my review under another casing": dict(reviews=[(ACCOUNT.upper(), "COMMENTED", head_of(1))]),
         },
     ),
     "AC5 another reviewer's changes requested": (
         {"requested on an old head": dict(reviews=[("rev-b", "CHANGES_REQUESTED", OLD_HEAD)])},
         {"requested on this head": dict(reviews=[("rev-b", "CHANGES_REQUESTED", head_of(1))])},
     ),
+    "another reviewer's approval without a review decision": (
+        {
+            "dismissed": dict(reviews=[("rev-b", "DISMISSED", head_of(1))]),
+            "pending": dict(reviews=[("rev-b", "PENDING", head_of(1))]),
+            "withdrawn by requesting changes": dict(
+                reviews=[("rev-b", "APPROVED", OLD_HEAD), ("rev-b", "CHANGES_REQUESTED", OLD_HEAD)]
+            ),
+            "review still required": dict(decision="REVIEW_REQUIRED", reviews=[("rev-b", "APPROVED", head_of(1))]),
+        },
+        {
+            "approved on this head": dict(reviews=[("rev-b", "APPROVED", head_of(1))]),
+            "approved on an old head": dict(reviews=[("rev-b", "APPROVED", OLD_HEAD)]),
+            "approved and then commented": dict(
+                reviews=[("rev-b", "APPROVED", head_of(1)), ("rev-b", "COMMENTED", head_of(1))]
+            ),
+            "approved with a pending draft after it": dict(
+                reviews=[("rev-b", "APPROVED", head_of(1)), ("rev-b", "PENDING", head_of(1))]
+            ),
+        },
+    ),
 }
 
 
-@pytest.mark.parametrize("review_max_age_days", [7, 90])
 @pytest.mark.parametrize(("listed", "left_out"), list(WAITING_CASES.values()), ids=list(WAITING_CASES))
-def test_list_waiting_lists_only_the_prs_that_wait_for_my_review(h, listed, left_out, review_max_age_days):
-    h.extra["review_max_age_days"] = review_max_age_days
+def test_list_waiting_lists_only_the_prs_that_wait_for_my_review(h, listed, left_out):
     cases = {**listed, **left_out}
     nodes = [{**waiting_node(1, title=name, **kwargs), "url": pr_url(WIDGETS, name)} for name, kwargs in cases.items()]
 
@@ -967,6 +971,28 @@ def test_list_waiting_records_an_error_for_a_malformed_pr(h, damage):
 def test_list_waiting_fails_the_whole_repo_on_a_malformed_answer(h, answer):
     with pytest.raises(Failed):
         list_waiting(h, answer)
+
+
+def test_list_waiting_reads_the_newest_100_comments_of_a_pr_that_has_more(h):
+    quiet = waiting_node(1, comments=[("rev-b", harness.AFTER)])
+    answered = waiting_node(2, comments=[(ACCOUNT, harness.AFTER)])
+    for node in (quiet, answered):
+        node["comments"]["pageInfo"]["hasPreviousPage"] = True
+
+    found, failures = list_waiting(h, [quiet, answered])
+
+    assert failures == []
+    assert [pr.url for pr in found] == [pr_url(WIDGETS, 1)]
+
+
+def test_the_review_launch_query_does_not_ask_for_what_only_the_list_reads(h):
+    h.add_repo(review_only=True, review_prs=[])
+
+    github.list_others(h.repos[0], h.config(), TOKEN)
+
+    [(cmd, _)] = h.fake.calls
+    for field in ("title", "reviewDecision", "comments"):
+        assert not re.search(rf"\b{field}\b", " ".join(cmd)), field
 
 
 def test_list_waiting_lists_nothing_without_an_error_for_an_empty_result(h):
