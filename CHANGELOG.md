@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.10.0...v0.11.0) (2026-12-23)
+
+
+### Features
+
+* list the pull requests waiting for my review in to-review.json ([#57](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/57)) ([5e2afec](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/5e2afecdda2a32b5e1a01a47a40170c1968bd927))
+
 ## [0.10.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.9.0...v0.10.0) (2026-12-21)
 
 
