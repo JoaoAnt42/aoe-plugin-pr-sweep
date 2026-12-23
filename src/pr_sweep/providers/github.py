@@ -412,7 +412,12 @@ def read_waiting(repo: Repo, cfg: Config, node: Any, cutoff: datetime) -> Waitin
     account = repo.gh_account
     votes = review_votes(node)
     submitted = [vote for vote in votes if vote[1] not in ("PENDING", "DISMISSED")]
-    others = latest_of_others([vote for vote in votes if vote[1] != "PENDING"], account)
+    bots = {
+        login
+        for login, typename in map(author_of, node["reviews"]["nodes"])
+        if typename == "Bot" or is_bot(login, cfg.ignore_logins)
+    }
+    others = latest_of_others([vote for vote in votes if vote[1] != "PENDING" and vote[0] not in bots], account)
     if decision is None and any(state == "APPROVED" for state, _ in others):
         return None
     commented = any(

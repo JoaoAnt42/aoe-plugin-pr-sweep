@@ -540,6 +540,8 @@ def worklog_entry(ctx: Context, repo: Repo, cutoff: datetime, opened: set[str]) 
 
 
 def write_worklog(ctx: Context, opened: set[str]) -> None:
+    if ctx.cfg.repos_unreadable or ctx.stop():
+        return
     listed = [repo for repo in ctx.cfg.repos if repo.worklog_project]
     if not (listed or ctx.cfg.rejected or (ctx.state_dir / WORKLOG_FILE).exists()):
         return
@@ -660,14 +662,21 @@ def check_gate(command: str) -> tuple[bool, str | None]:
     return False, f"gate closed (exit {code}): dry run"
 
 
+def only_write_worklog(
+    cfg: Config, state_dir: Path, stop: Callable[[], bool], lines: list[str], failures: int = 0
+) -> RunResult:
+    launch = Ctx(state_dir=state_dir / "kickoffs")
+    ctx = Context(cfg, state_dir, {}, launch, stop, lines, failures=failures)
+    write_worklog(ctx, set())
+    return RunResult(ctx.lines, ctx.failures)
+
+
 def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: False) -> RunResult:
     lines = list(cfg.lines)
     if not cfg.repos:
         if not lines:
             lines.append("no repos configured")
-        ctx = Context(cfg, state_dir, {}, Ctx(state_dir=state_dir / "kickoffs"), stop, lines)
-        write_worklog(ctx, set())
-        return RunResult(ctx.lines, ctx.failures)
+        return only_write_worklog(cfg, state_dir, stop, lines)
     if cfg.gate and not cfg.dry_run:
         is_open, note = check_gate(cfg.gate)
         if note:
@@ -677,10 +686,7 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
     try:
         state = load_state(state_dir)
     except Failed as error:
-        lines.append(str(error))
-        ctx = Context(cfg, state_dir, {}, Ctx(state_dir=state_dir / "kickoffs"), stop, lines, failures=1)
-        write_worklog(ctx, set())
-        return RunResult(ctx.lines, ctx.failures)
+        return only_write_worklog(cfg, state_dir, stop, [*lines, str(error)], 1)
     launch = Ctx(state_dir=state_dir / "kickoffs")
     cutoff = datetime.now(UTC) - timedelta(days=cfg.review_max_age_days) if cfg.review_max_age_days else None
     ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles), cutoff=cutoff)

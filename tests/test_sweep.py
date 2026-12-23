@@ -4524,3 +4524,23 @@ def test_a_worklog_file_that_cannot_be_saved_fails_the_run(h, listed):
     assert h.run() == 1
 
     assert any(line.startswith(f"cannot save {path}: ") for line in h.lines)
+
+
+def test_a_repos_setting_that_cannot_be_read_leaves_the_worklog_file_as_it_was(h):
+    h.state_dir.mkdir(parents=True)
+    path = h.state_dir / "to-review.json"
+    path.write_text('{"repos": [{"repo": "acme/revs"}]}')
+    cfg = config.load({"repos": "acme/revs"})
+
+    sweep.run_once(cfg, h.state_dir)
+
+    assert path.read_text() == '{"repos": [{"repo": "acme/revs"}]}'
+
+
+def test_a_stopped_run_with_only_rejected_repos_writes_no_worklog_file(h):
+    cfg = config.load({"repos": [{"profile": "work", "worklog_project": "Gadgets"}]})
+
+    sweep.run_once(cfg, h.state_dir, lambda: True)
+
+    assert [item.repo for item in cfg.rejected] == ["repos[0]"]
+    assert not (h.state_dir / "to-review.json").exists()

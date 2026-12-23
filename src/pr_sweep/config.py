@@ -89,6 +89,7 @@ class Config:
     repos: list[Repo] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
     rejected: list[Rejected] = field(default_factory=list)
+    repos_unreadable: bool = False
     partial_profiles: set[str] = field(default_factory=set)
     frequency_minutes: int = 20
     dry_run: bool = True
@@ -212,6 +213,7 @@ def _load_repos(raw: Any, cfg: Config) -> None:
         raw = []
     if not isinstance(raw, list):
         cfg.lines.append("repos is not a list")
+        cfg.repos_unreadable = True
         return
     for index, item in enumerate(raw):
         label = f"repos[{index}]"
@@ -227,7 +229,7 @@ def _load_repos(raw: Any, cfg: Config) -> None:
                 cfg.partial_profiles.add(profile)
             project = _text(item.get("worklog_project"))
             if project:
-                cfg.rejected.append(Rejected(_text(item.get("repo")), project, str(error)))
+                cfg.rejected.append(Rejected(_text(item.get("repo")) or label, project, str(error)))
     if not raw:
         cfg.lines.append("no repos configured")
 

@@ -900,6 +900,10 @@ WAITING_CASES = {
                 reviews=[("rev-b", "APPROVED", OLD_HEAD), ("rev-b", "CHANGES_REQUESTED", OLD_HEAD)]
             ),
             "review still required": dict(decision="REVIEW_REQUIRED", reviews=[("rev-b", "APPROVED", head_of(1))]),
+            "dismissed after approving": dict(
+                reviews=[("rev-b", "APPROVED", OLD_HEAD), ("rev-b", "DISMISSED", head_of(1))]
+            ),
+            "approved by a bot": dict(reviews=[(harness.Bot("helper"), "APPROVED", head_of(1))]),
         },
         {
             "approved on this head": dict(reviews=[("rev-b", "APPROVED", head_of(1))]),
@@ -983,6 +987,7 @@ def test_list_waiting_reads_the_newest_100_comments_of_a_pr_that_has_more(h):
 
     assert failures == []
     assert [pr.url for pr in found] == [pr_url(WIDGETS, 1)]
+    assert "comments(last: 100)" in " ".join(h.fake.calls[-1][0])
 
 
 def test_the_review_launch_query_does_not_ask_for_what_only_the_list_reads(h):
