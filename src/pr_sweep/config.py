@@ -61,6 +61,7 @@ class Repo:
     org_url: str = ""
     project: str = ""
     gitlab_host: str = ""
+    worklog_project: str = ""
 
 
 @dataclass
@@ -193,6 +194,7 @@ def _build_repo(item: dict[str, Any], gitlab_hosts: Sequence[str]) -> Repo:
         host=info["host"],
         name=name,
         gitlab_host=info.get("gitlab_host", ""),
+        worklog_project=_text(item.get("worklog_project")),
         **fields,
     )
 
