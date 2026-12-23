@@ -4,7 +4,7 @@ import os
 import re
 import traceback
 from contextlib import ExitStack
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -24,6 +24,9 @@ ACCOUNT = "me-dev"
 WIDGETS = "acme/widgets"
 READY_KEY = "ready:work"
 OLD_HEAD = "ab" * 20
+WAITING_CUTOFF = NOW - timedelta(days=30)
+AGED_29_DAYS = (NOW - timedelta(days=29)).isoformat()
+AGED_31_DAYS = (NOW - timedelta(days=31)).isoformat()
 IGNORE_LOGINS = ["*[bot]", "ci-bot", "scan-*", "linkbot"]
 RECEIVE_PROMPT = "Work through the feedback on {url} ({repo}).\n\nNew feedback since the last round:\n{items}"
 REVIEW_PROMPT = "Review {url} in {repo}."
@@ -213,6 +216,25 @@ def review_node(
                 for who, state, oid in reviews
             ],
         },
+    }
+
+
+def listable_node(number, repo="acme/revs", *, title="Rename widget", decision=None, comments=(), **kwargs):
+    return {
+        **review_node(number, repo, **kwargs),
+        "title": title,
+        "reviewDecision": decision,
+        "comments": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [{"author": author_of(who), "createdAt": created} for who, created in comments],
+        },
+    }
+
+
+def iterations_answer(*dates):
+    return {
+        "count": len(dates),
+        "value": [{"id": n, "createdDate": at, "updatedDate": at, "reason": "push"} for n, at in enumerate(dates, 1)],
     }
 
 
@@ -487,6 +509,7 @@ class Fake:
         self.az_review_prs = {}
         self.az_policies = {}
         self.az_threads = {}
+        self.az_iterations = {}
         self.az_calls = []
         self.glab_users = {}
         self.glab_mrs = {}
@@ -676,6 +699,9 @@ class Fake:
         elif cmd[:3] == ["az", "devops", "invoke"] and "pullRequestThreads" in text:
             found = re.search(r"pullRequestId=(\d+)", text)
             answer = self.az_threads.get(int(found.group(1)) if found else 0, threads_answer())
+        elif cmd[:3] == ["az", "devops", "invoke"] and "pullRequestIterations" in text:
+            found = re.search(r"pullRequestId=(\d+)", text)
+            answer = self.az_iterations.get(int(found.group(1)) if found else 0)
         elif cmd[:3] == ["az", "devops", "invoke"] and option(cmd, "--resource") == "commits":
             commit_id = next(part.removeprefix("commitId=") for part in cmd if part.startswith("commitId="))
             listed = [*self.az_prs.values(), *self.az_review_prs.values()]
@@ -896,6 +922,7 @@ class Harness:
         self.inbox_profile = "default"
         self.gate = ""
         self.config_lines = []
+        self.rejected = []
         self.partial_profiles = set()
         self.extra = {
             "receive_prompt": RECEIVE_PROMPT,
@@ -910,6 +937,7 @@ class Harness:
         return Config(
             repos=list(self.repos),
             lines=list(self.config_lines),
+            rejected=list(self.rejected),
             partial_profiles=set(self.partial_profiles),
             dry_run=dry_run,
             inbox_mode=self.inbox_mode,
@@ -1047,7 +1075,7 @@ class Harness:
     def state_text(self):
         return self.state.read_text() if self.state.exists() else ""
 
-    def run(self, dry=False):
+    def run(self, dry=False, stop=lambda: False):
         cfg = self.config(dry_run=dry)
         with ExitStack() as stack:
             for module in (config, github, ado, gitlab, launcher, sweep):
@@ -1058,7 +1086,7 @@ class Harness:
             os.environ.pop("AZURE_CONFIG_DIR", None)
             os.environ.pop("AZURE_EXTENSION_DIR", None)
             try:
-                self.result = sweep.run_once(cfg, self.state_dir)
+                self.result = sweep.run_once(cfg, self.state_dir, stop)
             except Exception:
                 raise AssertionError(traceback.format_exc()) from None
         self.lines = list(self.result.lines)

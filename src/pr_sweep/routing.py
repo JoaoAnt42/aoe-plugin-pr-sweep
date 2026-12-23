@@ -111,7 +111,7 @@ def load_state(state_dir: Path, name: str = "state.json") -> dict[str, list[str]
     return state
 
 
-def save_state(state_dir: Path, state: dict[str, list[str]], name: str = "state.json") -> None:
+def save_state(state_dir: Path, state: dict[str, Any], name: str = "state.json") -> None:
     path = state_dir / name
     pending = path.with_name(path.name + ".tmp")
     try:

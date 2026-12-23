@@ -115,3 +115,10 @@ def test_the_guide_lists_ignore_checks_empty_by_default_and_for_github_only():
     [paragraph] = [line for line in GUIDE.splitlines() if line.startswith("`ignore_checks` entries")]
     assert "`[` and `]` literal" in paragraph
     assert "more than 100 checks isn't filtered" in paragraph
+
+
+def test_the_manifest_declares_worklog_project_as_an_optional_repo_string_empty_by_default():
+    fields = {field["key"]: field for field in SETTINGS["repos"]["fields"]}
+    assert "worklog_project" in fields
+    assert (fields["worklog_project"]["type"], fields["worklog_project"]["default"]) == ("string", "")
+    assert not fields["worklog_project"].get("required")

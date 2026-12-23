@@ -58,6 +58,7 @@ Text in a prompt other than its placeholders is sent as typed.
 | `gh_account` | empty | GitHub account whose token lists your PRs (`gh auth token -u <account>`). GitHub only. |
 | `sweep` | on | Send my open PRs that need action to sessions. |
 | `review` | off | Open one review session per run for other people's PRs that are due. |
+| `worklog_project` | empty | Lists other people's PRs that wait for your review under this project. Empty means not listed. See [PRs that wait for your review](#prs-that-wait-for-your-review). |
 | `merge_command` | empty | Command shown in the ready list. `{url}` is replaced with the PR's url. Empty uses `gh pr merge`, `az repos pr update` or `glab mr merge`. |
 | `azure_config_dir` | empty | Sets `AZURE_CONFIG_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
 | `azure_extension_dir` | empty | Sets `AZURE_EXTENSION_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
@@ -79,6 +80,22 @@ A thread counts as opened by a bot when its first comment is by:
 - The organization's build service, on Azure DevOps.
 
 If a person other than you replies in the thread, it blocks again and is sent again, marked `(bot, a person replied)` on GitHub. Top-level comments and reviews by bots still reach the receive session unless their login is in `ignore_logins`.
+
+### PRs that wait for your review
+
+Set `worklog_project` on a repository to list other people's PRs that wait for your review. Use the project name as `tasks projects` prints it. It works on GitHub and Azure DevOps, with `review` on or off. The list opens no session and doesn't change which reviews are launched.
+
+A PR is listed when all of this is true:
+
+- Someone else wrote it, and not a bot.
+- It isn't a draft.
+- Its newest commit is under 30 days old. `review_max_age_days` doesn't change this.
+- On GitHub, its review decision isn't approved. Where there's no review decision, nobody else's latest review approves it. You haven't reviewed or approved its current head, and you haven't commented on it since its newest commit. No other reviewer has requested changes on its current head.
+- On Azure DevOps, nobody else has an approving vote on it. A team's vote doesn't count as approving or rejecting. You haven't voted or commented since its last push. No other reviewer has voted to wait or rejected it since then.
+
+GitHub gives only the date of a commit, not of the push. A commit made before your comment and pushed after it stays hidden until the next one.
+
+Each run writes the list to `to-review.json` in the [state directory](#state), in a dry run too. A run that is stopped doesn't write it. A repository that can't be read is written with its error, and the others are not affected. A PR is marked as opened when `state.json` says a review session was opened for it.
 
 ### GitLab (experimental)
 
@@ -411,6 +428,7 @@ State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-
 
 - `state.json` records what has been sent, so a PR isn't sent twice. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `status.json` holds the last and next run times and the last run's lines.
+- `to-review.json` holds the [PRs that wait for your review](#prs-that-wait-for-your-review). Each run replaces it whole. It is only written when a repository has `worklog_project` set. When none has it any more, an existing file is replaced with an empty list.
 - `state.json` also has a `stalled:<profile>:<session id>` key for each stalled session already sent. Its value is the list of reasons sent. The key is dropped when the session is no longer stalled, or when its profile is no longer configured.
 - `followups.json` records what the follow-up job sent. It maps `<source name>:<id>` to a list of `<when>`, a NUL character, then `<what>`. A sibling key `<source name>:<id>@sent` holds a one-item list with the ISO time of the last delivery, with an offset. A missing or unreadable time counts as unknown. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `followups-status.json` holds the same for the follow-up job.

@@ -61,6 +61,14 @@ class Repo:
     org_url: str = ""
     project: str = ""
     gitlab_host: str = ""
+    worklog_project: str = ""
+
+
+@dataclass
+class Rejected:
+    repo: str
+    project: str
+    error: str
 
 
 @dataclass
@@ -80,6 +88,8 @@ def short_name(repo: Repo) -> str:
 class Config:
     repos: list[Repo] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
+    rejected: list[Rejected] = field(default_factory=list)
+    repos_unreadable: bool = False
     partial_profiles: set[str] = field(default_factory=set)
     frequency_minutes: int = 20
     dry_run: bool = True
@@ -193,6 +203,7 @@ def _build_repo(item: dict[str, Any], gitlab_hosts: Sequence[str]) -> Repo:
         host=info["host"],
         name=name,
         gitlab_host=info.get("gitlab_host", ""),
+        worklog_project=_text(item.get("worklog_project")),
         **fields,
     )
 
@@ -202,6 +213,7 @@ def _load_repos(raw: Any, cfg: Config) -> None:
         raw = []
     if not isinstance(raw, list):
         cfg.lines.append("repos is not a list")
+        cfg.repos_unreadable = True
         return
     for index, item in enumerate(raw):
         label = f"repos[{index}]"
@@ -215,6 +227,9 @@ def _load_repos(raw: Any, cfg: Config) -> None:
             cfg.lines.append(_item_problem(label, item.get("repo"), error))
             if profile:
                 cfg.partial_profiles.add(profile)
+            project = _text(item.get("worklog_project"))
+            if project:
+                cfg.rejected.append(Rejected(_text(item.get("repo")) or label, project, str(error)))
     if not raw:
         cfg.lines.append("no repos configured")
 
