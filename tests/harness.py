@@ -1051,7 +1051,7 @@ class Harness:
     def state_text(self):
         return self.state.read_text() if self.state.exists() else ""
 
-    def run(self, dry=False):
+    def run(self, dry=False, stop=lambda: False):
         cfg = self.config(dry_run=dry)
         with ExitStack() as stack:
             for module in (config, github, ado, gitlab, launcher, sweep):
@@ -1062,7 +1062,7 @@ class Harness:
             os.environ.pop("AZURE_CONFIG_DIR", None)
             os.environ.pop("AZURE_EXTENSION_DIR", None)
             try:
-                self.result = sweep.run_once(cfg, self.state_dir)
+                self.result = sweep.run_once(cfg, self.state_dir, stop)
             except Exception:
                 raise AssertionError(traceback.format_exc()) from None
         self.lines = list(self.result.lines)

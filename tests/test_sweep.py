@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -4244,3 +4244,185 @@ def test_a_review_only_profile_is_checked_for_stalls_only_when_a_due_review_wait
     assert block_after(h.inbox(), NEEDS) == [f"- {line}. {tail}"]
     assert stalled == [f"stalled {line}"]
     assert h.snapshot()[STALL_KEY] == ["the agent exited"]
+
+
+def listable_node(number, repo="acme/revs", **kwargs):
+    return {
+        **review_node(number, repo, **kwargs),
+        "title": "Rename widget",
+        "reviewDecision": None,
+        "comments": {"pageInfo": {"hasPreviousPage": False}, "nodes": []},
+    }
+
+
+def for_worklog(h, project, *, review=False):
+    h.repos[-1].worklog_project = project
+    h.repos[-1].review = review
+
+
+def to_review(h):
+    path = h.state_dir / "to-review.json"
+    assert path.exists(), "to-review.json was not written"
+    data = json.loads(path.read_text())
+    assert set(data) == {"repos"}
+    for entry in data["repos"]:
+        for found in entry["prs"]:
+            found["committed_at"] = datetime.fromisoformat(found["committed_at"])
+        entry["prs"].sort(key=lambda found: found["url"])
+    repos = {entry["repo"]: entry for entry in data["repos"]}
+    assert len(repos) == len(data["repos"])
+    return repos
+
+
+def listed_urls(entry):
+    return [found["url"] for found in entry["prs"]]
+
+
+def waiting_entry(url, author):
+    return {
+        "url": url,
+        "title": "Rename widget",
+        "author": author,
+        "committed_at": datetime.fromisoformat(HEAD_DATE),
+        "opened": False,
+    }
+
+
+def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_it_reviews(h):
+    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+    for_worklog(h, "Acme", review=True)
+    author = {"id": "id-dev-x", **person("dev-x@shop.example")}
+    h.add_shop(review_only=True, review_prs=[{**ado_review(1), "createdBy": author}])
+    for_worklog(h, "Retail")
+    h.fake.az_iterations[1] = {"count": 1, "value": [{"id": 1, "createdDate": HEAD_DATE, "updatedDate": HEAD_DATE}]}
+    h.add_repo("acme/unlisted", review_only=True, review_prs=[listable_node(1, "acme/unlisted")])
+
+    h.run()
+
+    assert to_review(h) == {
+        "acme/revs": {
+            "repo": "acme/revs",
+            "project": "Acme",
+            "error": None,
+            "prs": [waiting_entry(pr_url("acme/revs", 1), "rev-a")],
+        },
+        SHOP_NAME: {
+            "repo": SHOP_NAME,
+            "project": "Retail",
+            "error": None,
+            "prs": [waiting_entry(shop_url(1), "dev-x@shop.example")],
+        },
+    }
+
+
+def test_listing_prs_for_worklog_leaves_review_launches_and_state_as_they_are_today(h):
+    h.extra["review_max_age_days"] = 7
+    older = (NOW - timedelta(days=20)).isoformat()
+    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1), listable_node(2, committed=older)])
+    for_worklog(h, "Acme", review=True)
+    h.add_repo("acme/quiet", profile="quiet", review_only=True, review_prs=[listable_node(3, "acme/quiet")])
+    for_worklog(h, "Tooling")
+
+    h.run()
+
+    assert {name: listed_urls(entry) for name, entry in to_review(h).items()} == {
+        "acme/revs": [pr_url("acme/revs", 1), pr_url("acme/revs", 2)],
+        "acme/quiet": [pr_url("acme/quiet", 3)],
+    }
+    assert [(launch.title, launch.profile) for launch in h.adds()] == [("review-revs", "work")]
+    assert pr_url("acme/revs", 1) in h.fake.kickoffs["review-revs"]
+    assert pr_url("acme/revs", 2) not in h.fake.kickoffs["review-revs"]
+    assert h.sends() == []
+    assert dict(h.snapshot()) == {f"review:{pr_url('acme/revs', 1)}": [head_of(1)]}
+
+
+@pytest.mark.parametrize("review_max_age_days", [7, 90])
+def test_the_worklog_list_keeps_a_29_day_old_pr_and_drops_a_31_day_old_one_whatever_the_review_max_age(
+    h, review_max_age_days
+):
+    h.extra["review_max_age_days"] = review_max_age_days
+    nodes = [
+        listable_node(number, committed=(NOW - timedelta(days=days)).isoformat()) for number, days in ((1, 29), (2, 31))
+    ]
+    h.add_repo("acme/revs", review_only=True, review_prs=nodes)
+    for_worklog(h, "Acme")
+
+    h.run()
+
+    assert {name: listed_urls(entry) for name, entry in to_review(h).items()} == {"acme/revs": [pr_url("acme/revs", 1)]}
+
+
+def test_a_repo_that_cannot_be_read_is_written_with_its_error_and_the_others_are_unaffected(h):
+    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+    for_worklog(h, "Acme")
+    unreadable = listable_node(2, "acme/part")
+    del unreadable["title"]
+    h.add_repo("acme/part", review_only=True, review_prs=[listable_node(1, "acme/part"), unreadable])
+    for_worklog(h, "Acme")
+    h.add_repo("acme/locked", account="locked-dev", review_only=True, review_prs=[listable_node(1, "acme/locked")])
+    for_worklog(h, "Gadgets")
+    del h.fake.tokens["locked-dev"]
+    h.add_shop(review_only=True, review_prs=[])
+    for_worklog(h, "Retail")
+    h.fake.az_review_prs[SHOP_REPO] = done(1, "", "TF400813: not authorized")
+    h.add_gitlab("group/lab", review_only=True, review_prs=[])
+    for_worklog(h, "Tooling")
+
+    h.run()
+
+    found = to_review(h)
+    assert {name: (entry["project"], listed_urls(entry)) for name, entry in found.items()} == {
+        "acme/revs": ("Acme", [pr_url("acme/revs", 1)]),
+        "acme/part": ("Acme", [pr_url("acme/part", 1)]),
+        "acme/locked": ("Gadgets", []),
+        SHOP_NAME: ("Retail", []),
+        "group/lab": ("Tooling", []),
+    }
+    assert found.pop("acme/revs")["error"] is None
+    for name, entry in found.items():
+        assert isinstance(entry["error"], str) and entry["error"].strip(), name
+
+
+def test_a_dry_run_replaces_the_worklog_file_instead_of_rewriting_it_in_place(h):
+    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+    for_worklog(h, "Acme")
+    h.state_dir.mkdir(parents=True)
+    path = h.state_dir / "to-review.json"
+    old = '{"repos": []}\n'
+    path.write_text(old)
+    held = h.tmp / "held.json"
+    os.link(path, held)
+
+    h.run(dry=True)
+
+    assert {name: listed_urls(entry) for name, entry in to_review(h).items()} == {"acme/revs": [pr_url("acme/revs", 1)]}
+    assert held.read_text() == old
+
+
+def test_a_stopped_run_does_not_write_the_worklog_file(h):
+    for name in ("acme/revs", "acme/more"):
+        h.add_repo(name, review_only=True, review_prs=[listable_node(1, name)])
+        for_worklog(h, "Acme")
+    h.run()
+    path = h.state_dir / "to-review.json"
+    assert path.exists(), "to-review.json was not written"
+    written = path.read_text()
+    h.fake.review_search["acme/revs"] = search_answer([])
+    h.fake.review_graphql.clear()
+
+    h.run(stop=lambda: bool(h.fake.review_graphql))
+
+    assert path.read_text() == written
+
+
+def test_a_listed_pr_with_a_review_key_in_the_state_is_marked_as_opened(h):
+    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1), listable_node(2)])
+    for_worklog(h, "Gadgets")
+    h.write_state(
+        {f"review:{pr_url('acme/revs', 1)}": [OLD_HEAD], f"review-wait:{pr_url('acme/revs', 2)}": [head_of(2)]}
+    )
+
+    h.run()
+
+    marks = {name: {found["url"]: found["opened"] for found in entry["prs"]} for name, entry in to_review(h).items()}
+    assert marks == {"acme/revs": {pr_url("acme/revs", 1): True, pr_url("acme/revs", 2): False}}

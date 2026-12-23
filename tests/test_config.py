@@ -431,3 +431,11 @@ def test_follow_up_resend_when_closed_is_a_boolean_that_falls_back_to_off(settin
 )
 def test_ignore_checks_is_a_list_of_stripped_strings_empty_by_default(settings, expected):
     assert config.load(settings).ignore_checks == expected
+
+
+def test_a_repo_item_keeps_its_worklog_project_which_is_empty_by_default(tmp_path, origins):
+    path = checkout(tmp_path, "code", origins, GITHUB_ORIGIN)
+
+    cfg = config.load({"repos": [{**item(path), "worklog_project": "Acme"}, item(path)]})
+
+    assert [getattr(repo, "worklog_project", None) for repo in cfg.repos] == ["Acme", ""]
