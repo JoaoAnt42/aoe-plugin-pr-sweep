@@ -226,10 +226,7 @@ def listable_node(number, repo="acme/revs", *, title="Rename widget", decision=N
         "reviewDecision": decision,
         "comments": {
             "pageInfo": {"hasPreviousPage": False},
-            "nodes": [
-                {"id": f"c{number}-{at}", "author": author_of(who), "body": "note", "createdAt": created}
-                for at, (who, created) in enumerate(comments)
-            ],
+            "nodes": [{"author": author_of(who), "createdAt": created} for who, created in comments],
         },
     }
 

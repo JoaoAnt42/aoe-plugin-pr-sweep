@@ -659,21 +659,14 @@ def check_gate(command: str) -> tuple[bool, str | None]:
     return False, f"gate closed (exit {code}): dry run"
 
 
-def run_without_repos(state_dir: Path, lines: list[str]) -> RunResult:
-    if not lines:
-        lines.append("no repos configured")
-    if (state_dir / WORKLOG_FILE).exists():
-        try:
-            save_state(state_dir, {"repos": []}, WORKLOG_FILE)
-        except Failed as error:
-            return RunResult([*lines, str(error)], 1)
-    return RunResult(lines)
-
-
 def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: False) -> RunResult:
     lines = list(cfg.lines)
     if not cfg.repos:
-        return run_without_repos(state_dir, lines)
+        if not lines:
+            lines.append("no repos configured")
+        ctx = Context(cfg, state_dir, {}, Ctx(state_dir=state_dir / "kickoffs"), stop, lines)
+        write_worklog(ctx, set())
+        return RunResult(ctx.lines, ctx.failures)
     if cfg.gate and not cfg.dry_run:
         is_open, note = check_gate(cfg.gate)
         if note:

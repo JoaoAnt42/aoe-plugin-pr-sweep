@@ -4417,8 +4417,7 @@ def test_a_listed_pr_with_a_review_key_in_the_state_is_marked_as_opened(h):
 
     h.run()
 
-    marks = {name: {found["url"]: found["opened"] for found in entry["prs"]} for name, entry in to_review(h).items()}
-    assert marks == {"acme/revs": {pr_url("acme/revs", 1): True, pr_url("acme/revs", 2): False}}
+    assert opened_marks(h) == {"acme/revs": {pr_url("acme/revs", 1): True, pr_url("acme/revs", 2): False}}
 
 
 def opened_marks(h):

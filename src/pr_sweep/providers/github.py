@@ -406,9 +406,8 @@ def read_waiting(repo: Repo, cfg: Config, node: Any, cutoff: datetime) -> Waitin
     login, typename = author_of(node)
     committed = commit_date(node)
     draft = typed(node, bool, "isDraft")
-    decision = node["reviewDecision"]
-    approved = decision is not None and typed(node, str, "reviewDecision") == "APPROVED"
-    if draft or approved or typename == "Bot" or is_bot(login, cfg.ignore_logins) or committed < cutoff:
+    decision = None if node["reviewDecision"] is None else typed(node, str, "reviewDecision")
+    if draft or decision == "APPROVED" or typename == "Bot" or is_bot(login, cfg.ignore_logins) or committed < cutoff:
         return None
     account = repo.gh_account
     votes = review_votes(node)
