@@ -5,7 +5,7 @@ from urllib.parse import quote, unquote
 
 from pr_sweep.config import Config, Repo, short_name
 from pr_sweep.errors import Failed
-from pr_sweep.models import Item, Pr, Review, Thread
+from pr_sweep.models import Item, Pr, Review, Thread, Waiting
 from pr_sweep.proc import run
 from pr_sweep.providers import collect, is_bot, moment, parse_json, reason, stale_skip, summary, thread_of, typed
 
@@ -61,22 +61,26 @@ def az_user(repo: Repo) -> str:
     return user
 
 
-def ado_open_threads(repo: Repo, number: int) -> list[Any]:
-    answer = az_json(
+def ado_invoke(repo: Repo, resource: str, key: str) -> Any:
+    return az_json(
         repo,
         "devops",
         "invoke",
         "--area",
         "git",
         "--resource",
-        "pullRequestThreads",
+        resource,
         "--api-version",
         "7.1",
         "--route-parameters",
         f"project={repo.project}",
         f"repositoryId={short_name(repo)}",
-        f"pullRequestId={number}",
+        key,
     )
+
+
+def ado_open_threads(repo: Repo, number: int) -> list[Any]:
+    answer = ado_invoke(repo, "pullRequestThreads", f"pullRequestId={number}")
     return [
         thread
         for thread in typed(answer, list, "value")
@@ -84,8 +88,11 @@ def ado_open_threads(repo: Repo, number: int) -> list[Any]:
     ]
 
 
+def is_build_service(repo: Repo, name: str) -> bool:
+    return name.lower().endswith(f"build service ({org_name(repo).lower()})")
+
+
 def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[Thread], list[Item]]:
-    build_service = f"build service ({org_name(repo).lower()})"
     threads, items = [], []
     for thread in ado_open_threads(repo, number):
         thread_id = str(typed(thread, int, "id"))
@@ -97,7 +104,7 @@ def ado_threads(repo: Repo, cfg: Config, user: str, number: int) -> tuple[list[T
         for comment in comments:
             author = comment.get("author") or {}
             login, name = author.get("uniqueName") or "", author.get("displayName") or ""
-            bot = is_bot(login, cfg.ignore_logins) or name.lower().endswith(build_service)
+            bot = is_bot(login, cfg.ignore_logins) or is_build_service(repo, name)
             read.append((comment, login or name, name or login, bot))
         found = thread_of(thread_id, [(key, bot) for _, key, _, bot in read], user)
         threads.append(found)
@@ -224,22 +231,14 @@ def waits_on_author(repo: Repo, user: str, number: int) -> bool:
 
 
 def commit_date(repo: Repo, sha: str) -> datetime:
-    answer = az_json(
-        repo,
-        "devops",
-        "invoke",
-        "--area",
-        "git",
-        "--resource",
-        "commits",
-        "--api-version",
-        "7.1",
-        "--route-parameters",
-        f"project={repo.project}",
-        f"repositoryId={short_name(repo)}",
-        f"commitId={sha}",
-    )
+    answer = ado_invoke(repo, "commits", f"commitId={sha}")
     return moment(typed(answer, dict, "committer"), "date")
+
+
+def reviewer_votes(node: Any) -> list[tuple[str, int]]:
+    return [
+        (typed(item, str, "uniqueName").lower(), typed(item, int, "vote")) for item in typed(node, list, "reviewers")
+    ]
 
 
 def read_ado_review(  # noqa: PLR0913, PLR0917
@@ -249,9 +248,7 @@ def read_ado_review(  # noqa: PLR0913, PLR0917
     draft = typed(node, bool, "isDraft")
     creator = typed(node, str, "createdBy", "uniqueName")
     sha = typed(node, str, "lastMergeSourceCommit", "commitId")
-    votes = [
-        (typed(item, str, "uniqueName").lower(), typed(item, int, "vote")) for item in typed(node, list, "reviewers")
-    ]
+    votes = reviewer_votes(node)
     mine = user.lower()
     if draft:
         why = "draft"
@@ -282,3 +279,58 @@ def list_others(repo: Repo, cfg: Config, user: str, cutoff: datetime | None = No
         lambda node, url: read_ado_review(repo, cfg, user, node, url or "", cutoff),
     )
     return reviews, failures
+
+
+def pushed_at(repo: Repo, number: int) -> datetime:
+    answer = ado_invoke(repo, "pullRequestIterations", f"pullRequestId={number}")
+    return max(moment(iteration, "createdDate") for iteration in typed(answer, list, "value"))
+
+
+def ado_activity(repo: Repo, number: int) -> list[tuple[str, bool, datetime]]:
+    answer = ado_invoke(repo, "pullRequestThreads", f"pullRequestId={number}")
+    found = []
+    for thread in typed(answer, list, "value"):
+        if thread.get("isDeleted"):
+            continue
+        kind = (thread.get("properties") or {}).get("CodeReviewThreadType") or {}
+        vote = kind.get("$value") == "VoteUpdate"
+        for comment in typed(thread, list, "comments"):
+            if typed(comment, str, "commentType") != "system" or vote:
+                author = typed(comment, str, "author", "uniqueName").lower()
+                found.append((author, vote, moment(comment, "publishedDate")))
+    return found
+
+
+def read_ado_waiting(  # noqa: PLR0913, PLR0917
+    repo: Repo, cfg: Config, user: str, node: Any, url: str, cutoff: datetime
+) -> Waiting | None:
+    number = typed(node, int, "pullRequestId")
+    title = typed(node, str, "title")
+    creator = typed(node, str, "createdBy", "uniqueName")
+    bot = is_bot(creator, cfg.ignore_logins) or is_build_service(repo, typed(node, str, "createdBy", "displayName"))
+    mine = user.lower()
+    if typed(node, bool, "isDraft") or creator.lower() == mine or bot:
+        return None
+    votes = reviewer_votes(node)
+    if any(who != mine and vote in APPROVING_VOTES for who, vote in votes):
+        return None
+    committed = commit_date(repo, typed(node, str, "lastMergeSourceCommit", "commitId"))
+    if committed < cutoff:
+        return None
+    pushed = pushed_at(repo, number)
+    rejecting = {who for who, vote in votes if who != mine and vote in REJECTING_VOTES}
+    if any(
+        at > pushed and (who == mine or (voted and who in rejecting)) for who, voted, at in ado_activity(repo, number)
+    ):
+        return None
+    return Waiting(url, title, creator, committed)
+
+
+def list_waiting(repo: Repo, cfg: Config, user: str, cutoff: datetime) -> tuple[list[Waiting], list[str]]:
+    listed = read_ado(repo, None, REVIEW_LIMIT)
+    waiting, failures, _ = collect(
+        listed,
+        lambda node: pr_url(repo, node),
+        lambda node, url: read_ado_waiting(repo, cfg, user, node, url or "", cutoff),
+    )
+    return waiting, failures
