@@ -76,7 +76,7 @@ from harness import (
     wt,
 )
 
-from pr_sweep import sweep
+from pr_sweep import config, sweep
 from pr_sweep.providers import summary
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -4444,6 +4444,41 @@ def test_a_review_key_dropped_during_the_run_still_marks_the_pr_as_opened(h):
 
     assert f"review:{url}" not in h.snapshot()
     assert opened_marks(h) == {"acme/revs": {url: True}}
+
+
+@pytest.mark.parametrize("repo_left", [True, False], ids=["beside a loaded repo", "every repo rejected"])
+def test_a_rejected_repo_item_is_written_with_its_problem_only_when_it_has_worklog_project(h, repo_left):
+    if repo_left:
+        h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+        for_worklog(h, "Acme")
+    gone = h.tmp / "gone"
+    item = {"repo": "acme/gone", "profile": "work", "path": str(gone)}
+    h.rejected = config.load(
+        {"repos": [{**item, "worklog_project": "Gadgets"}, {**item, "repo": "acme/quiet"}]}
+    ).rejected
+
+    assert h.run() == 0
+
+    found = to_review(h)
+    assert set(found) == ({"acme/revs", "acme/gone"} if repo_left else {"acme/gone"})
+    assert found["acme/gone"] == {
+        "repo": "acme/gone",
+        "project": "Gadgets",
+        "error": f"no git checkout at {gone}",
+        "prs": [],
+    }
+
+
+def test_a_malformed_state_file_still_gets_the_worklog_file_with_no_pr_marked_as_opened(h):
+    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+    for_worklog(h, "Acme", review=True)
+    h.write_state("{not json")
+
+    assert h.run() == 1
+
+    assert opened_marks(h) == {"acme/revs": {pr_url("acme/revs", 1): False}}
+    assert "state.json" in h.out
+    assert h.state_text() == "{not json"
 
 
 @pytest.mark.parametrize("repo_left", [True, False], ids=["no repo has worklog_project", "no repos at all"])

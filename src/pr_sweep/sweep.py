@@ -1,6 +1,6 @@
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -541,7 +541,7 @@ def worklog_entry(ctx: Context, repo: Repo, cutoff: datetime, opened: set[str]) 
 
 def write_worklog(ctx: Context, opened: set[str]) -> None:
     listed = [repo for repo in ctx.cfg.repos if repo.worklog_project]
-    if not listed and not (ctx.state_dir / WORKLOG_FILE).exists():
+    if not (listed or ctx.cfg.rejected or (ctx.state_dir / WORKLOG_FILE).exists()):
         return
     cutoff = datetime.now(UTC) - timedelta(days=WORKLOG_MAX_AGE_DAYS)
     entries = []
@@ -549,6 +549,7 @@ def write_worklog(ctx: Context, opened: set[str]) -> None:
         entries.append(worklog_entry(ctx, repo, cutoff, opened))
         if ctx.stop():
             return
+    entries += [{**asdict(item), "prs": []} for item in ctx.cfg.rejected]
     try:
         save_state(ctx.state_dir, {"repos": entries}, WORKLOG_FILE)
     except Failed as error:
@@ -676,7 +677,10 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
     try:
         state = load_state(state_dir)
     except Failed as error:
-        return RunResult([*lines, str(error)], 1)
+        lines.append(str(error))
+        ctx = Context(cfg, state_dir, {}, Ctx(state_dir=state_dir / "kickoffs"), stop, lines, failures=1)
+        write_worklog(ctx, set())
+        return RunResult(ctx.lines, ctx.failures)
     launch = Ctx(state_dir=state_dir / "kickoffs")
     cutoff = datetime.now(UTC) - timedelta(days=cfg.review_max_age_days) if cfg.review_max_age_days else None
     ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles), cutoff=cutoff)

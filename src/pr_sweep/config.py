@@ -65,6 +65,13 @@ class Repo:
 
 
 @dataclass
+class Rejected:
+    repo: str
+    project: str
+    error: str
+
+
+@dataclass
 class Source:
     name: str
     profile: str
@@ -81,6 +88,7 @@ def short_name(repo: Repo) -> str:
 class Config:
     repos: list[Repo] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
+    rejected: list[Rejected] = field(default_factory=list)
     partial_profiles: set[str] = field(default_factory=set)
     frequency_minutes: int = 20
     dry_run: bool = True
@@ -217,6 +225,9 @@ def _load_repos(raw: Any, cfg: Config) -> None:
             cfg.lines.append(_item_problem(label, item.get("repo"), error))
             if profile:
                 cfg.partial_profiles.add(profile)
+            project = _text(item.get("worklog_project"))
+            if project:
+                cfg.rejected.append(Rejected(_text(item.get("repo")), project, str(error)))
     if not raw:
         cfg.lines.append("no repos configured")
 

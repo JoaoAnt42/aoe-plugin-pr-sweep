@@ -922,6 +922,7 @@ class Harness:
         self.inbox_profile = "default"
         self.gate = ""
         self.config_lines = []
+        self.rejected = []
         self.partial_profiles = set()
         self.extra = {
             "receive_prompt": RECEIVE_PROMPT,
@@ -936,6 +937,7 @@ class Harness:
         return Config(
             repos=list(self.repos),
             lines=list(self.config_lines),
+            rejected=list(self.rejected),
             partial_profiles=set(self.partial_profiles),
             dry_run=dry_run,
             inbox_mode=self.inbox_mode,
