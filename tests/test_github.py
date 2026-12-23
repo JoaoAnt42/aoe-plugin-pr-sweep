@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import harness
 from pr_sweep import config
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
@@ -835,3 +836,138 @@ def test_a_review_whose_commit_date_cannot_be_read_fails_only_that_pr(gh, repo, 
     assert len(failures) == 1
     assert failures[0].startswith(pr_url(WIDGETS, 1) + ": ")
     assert failures[0].removeprefix(pr_url(WIDGETS, 1) + ": ").strip()
+
+
+WAITING_CUTOFF = harness.NOW - timedelta(days=30)
+AGED_29_DAYS = (harness.NOW - timedelta(days=29)).isoformat()
+AGED_31_DAYS = (harness.NOW - timedelta(days=31)).isoformat()
+
+
+def waiting_node(number, *, title="Rename widget", decision=None, comments=(), **kwargs):
+    return {
+        **harness.review_node(number, WIDGETS, **kwargs),
+        "title": title,
+        "reviewDecision": decision,
+        "comments": {
+            "pageInfo": {"hasPreviousPage": False},
+            "nodes": [
+                {"id": f"c{number}-{at}", "author": harness.author_of(who), "body": "note", "createdAt": created}
+                for at, (who, created) in enumerate(comments)
+            ],
+        },
+    }
+
+
+@pytest.fixture
+def h(tmp_path, monkeypatch):
+    found = harness.Harness(tmp_path)
+    monkeypatch.setattr(github, "run", found.fake.run)
+    return found
+
+
+def list_waiting(h, answer):
+    h.add_repo(review_only=True, review_prs=answer)
+    found = getattr(github, "list_waiting", None)
+    assert found is not None, "github.list_waiting is missing"
+    return found(h.repos[0], h.config(), TOKEN, WAITING_CUTOFF)
+
+
+WAITING_CASES = {
+    "AC3 author, bot, draft, decision and age": (
+        {
+            "review required": dict(decision="REVIEW_REQUIRED"),
+            "changes required": dict(decision="CHANGES_REQUESTED"),
+            "29 days old": dict(committed=AGED_29_DAYS),
+        },
+        {
+            "31 days old": dict(committed=AGED_31_DAYS),
+            "draft": dict(draft=True),
+            "bot account": dict(author=harness.Bot("dependabot")),
+            "ignored login": dict(author="ci-bot"),
+            "approved": dict(decision="APPROVED"),
+        },
+    ),
+    "AC4 what I already did on it": (
+        {
+            "my review on an old head": dict(reviews=[(ACCOUNT, "COMMENTED", OLD_HEAD)]),
+            "my approval on an old head": dict(reviews=[(ACCOUNT, "APPROVED", OLD_HEAD)]),
+            "my comment before the newest commit": dict(comments=[(ACCOUNT, harness.BEFORE)]),
+            "another's comment after the newest commit": dict(comments=[("rev-b", harness.AFTER)]),
+            "my pending review": dict(reviews=[(ACCOUNT, "PENDING", head_of(1))]),
+            "my dismissed approval": dict(reviews=[(ACCOUNT, "DISMISSED", head_of(1))]),
+        },
+        {
+            "my review on this head": dict(reviews=[(ACCOUNT, "COMMENTED", head_of(1))]),
+            "my approval on this head": dict(reviews=[(ACCOUNT, "APPROVED", head_of(1))]),
+            "my comment after the newest commit": dict(comments=[(ACCOUNT, harness.AFTER)]),
+        },
+    ),
+    "AC5 another reviewer's changes requested": (
+        {"requested on an old head": dict(reviews=[("rev-b", "CHANGES_REQUESTED", OLD_HEAD)])},
+        {"requested on this head": dict(reviews=[("rev-b", "CHANGES_REQUESTED", head_of(1))])},
+    ),
+}
+
+
+@pytest.mark.parametrize("review_max_age_days", [7, 90])
+@pytest.mark.parametrize(("listed", "left_out"), list(WAITING_CASES.values()), ids=list(WAITING_CASES))
+def test_list_waiting_lists_only_the_prs_that_wait_for_my_review(h, listed, left_out, review_max_age_days):
+    h.extra["review_max_age_days"] = review_max_age_days
+    cases = {**listed, **left_out}
+    nodes = [{**waiting_node(1, title=name, **kwargs), "url": pr_url(WIDGETS, name)} for name, kwargs in cases.items()]
+
+    found, failures = list_waiting(h, nodes)
+
+    assert failures == []
+    assert sorted((pr.url, pr.title, pr.author, pr.committed_at) for pr in found) == sorted(
+        (pr_url(WIDGETS, name), name, "rev-a", datetime.fromisoformat(kwargs.get("committed", HEAD_DATE)))
+        for name, kwargs in listed.items()
+    )
+    assert [(name, account) for name, account, _ in h.fake.review_graphql] == [(WIDGETS, ACCOUNT)]
+    [(cmd, _)] = h.fake.calls
+    for field in ("title", "reviewDecision", "comments", "createdAt"):
+        assert re.search(rf"\b{field}\b", " ".join(cmd)), field
+    assert h.fake.unexpected == []
+
+
+BAD_WAITING_NODES = {
+    "no title": lambda node: node.pop("title"),
+    "title not a string": lambda node: node.update(title=5),
+    "no reviewDecision": lambda node: node.pop("reviewDecision"),
+    "reviewDecision not a string": lambda node: node.update(reviewDecision=5),
+    "no comments": lambda node: node.pop("comments"),
+    "my comment without a date": lambda node: node["comments"]["nodes"][0].pop("createdAt"),
+    "no reviews": lambda node: node.pop("reviews"),
+    "commit without a date": lambda node: node["commits"]["nodes"][0]["commit"].pop("committedDate"),
+    "author login not a string": lambda node: node.update(author={"login": 5, "__typename": "User"}),
+}
+
+
+@pytest.mark.parametrize("damage", list(BAD_WAITING_NODES.values()), ids=list(BAD_WAITING_NODES))
+def test_list_waiting_records_an_error_for_a_malformed_pr(h, damage):
+    bad = waiting_node(1, comments=[(ACCOUNT, harness.BEFORE)])
+    damage(bad)
+
+    found, failures = list_waiting(h, [bad, waiting_node(2)])
+
+    assert [pr.url for pr in found] == [pr_url(WIDGETS, 2)]
+    assert len(failures) == 1
+    assert failures[0].startswith(pr_url(WIDGETS, 1) + ": ")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {**search_answer([]), "errors": [{"message": "rate limited"}]},
+        {"data": {}},
+        {"data": {"search": {"pageInfo": {"hasNextPage": False}, "nodes": None}}},
+    ],
+    ids=["errors in a 200", "no data.search", "nodes not a list"],
+)
+def test_list_waiting_fails_the_whole_repo_on_a_malformed_answer(h, answer):
+    with pytest.raises(Failed):
+        list_waiting(h, answer)
+
+
+def test_list_waiting_lists_nothing_without_an_error_for_an_empty_result(h):
+    assert list_waiting(h, []) == ([], [])
