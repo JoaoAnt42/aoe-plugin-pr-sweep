@@ -119,7 +119,8 @@ def receive_text(ctx: Context, pr: Pr, repo: Repo, items: list[Item]) -> str:
 
 
 def review_text(ctx: Context, due: list[Review], repo: Repo) -> str:
-    runs = "\n".join(fill(ctx.cfg.review_prompt, review.url, repo) for review in due)
+    template = repo.review_prompt or ctx.cfg.review_prompt
+    runs = "\n".join(fill(template, review.url, repo) for review in due)
     return f"{REVIEW_HEADER}\n\n{runs}\n{az_line(repo)}\n{UNTRUSTED}\n"
 
 
@@ -502,7 +503,8 @@ def review_repo(ctx: Context, repo: Repo) -> None:
     reviews, _, failed = listing
     prune_repo(ctx, repo, [*(review.url for review in reviews), *failed], ("review:", "review-wait:", "review-held:"))
     if not reviews and not failed:
-        ctx.say(f"{repo.name}: no PRs to review")
+        nothing = "no PRs to review" if repo.review else "no PRs ask for your review"
+        ctx.say(f"{repo.name}: {nothing}")
     mark_held(ctx, repo, reviews)
     for review in reviews:
         if review.skip:
@@ -693,7 +695,7 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
     opened = set(state)
     check_all_stalls(ctx)
     passes = [(sweep_repo, repo) for repo in cfg.repos if repo.sweep]
-    passes += [(review_repo, repo) for repo in cfg.repos if repo.review]
+    passes += [(review_repo, repo) for repo in cfg.repos if repo.review or repo.review_requested]
     for step, repo in passes:
         if stop():
             break

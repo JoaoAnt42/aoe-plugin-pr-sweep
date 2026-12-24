@@ -243,15 +243,40 @@ def reviewer_votes(node: Any, *, teams: bool = True) -> list[tuple[str, int]]:
     ]
 
 
+def asked_of_me(repo: Repo, cfg: Config, user: str, node: Any) -> bool:
+    creator = typed(node, str, "createdBy", "uniqueName")
+    if (
+        typed(node, bool, "isDraft")
+        or creator.lower() == user.lower()
+        or is_bot(creator, cfg.ignore_logins)
+        or is_build_service(repo, typed(node, str, "createdBy", "displayName"))
+        or node.get("forkSource") is not None
+    ):
+        return False
+    return (user.lower(), 0) in reviewer_votes(node, teams=False)
+
+
+def vote_skip(user: str, votes: list[tuple[str, int]]) -> str | None:
+    if any(who == user and vote in APPROVING_VOTES for who, vote in votes):
+        return "approved by me"
+    if any(who != user and vote in REJECTING_VOTES for who, vote in votes):
+        return "waiting on the author"
+    return None
+
+
 def read_ado_review(  # noqa: PLR0913, PLR0917
     repo: Repo, cfg: Config, user: str, node: Any, url: str, cutoff: datetime | None = None
-) -> Review:
+) -> Review | None:
     number = typed(node, int, "pullRequestId")
     draft = typed(node, bool, "isDraft")
     creator = typed(node, str, "createdBy", "uniqueName")
     sha = typed(node, str, "lastMergeSourceCommit", "commitId")
-    votes = reviewer_votes(node)
     mine = user.lower()
+    if repo.review_requested and asked_of_me(repo, cfg, user, node):
+        return Review(url, sha, None)
+    if repo.review_requested and not repo.review:
+        return None
+    votes = reviewer_votes(node)
     if draft:
         why = "draft"
     elif creator.lower() == mine:
@@ -262,10 +287,8 @@ def read_ado_review(  # noqa: PLR0913, PLR0917
         why = "fork with no remote"
     elif stale := stale_skip(cfg, cutoff, lambda: commit_date(repo, sha)):
         why = stale
-    elif any(who == mine and vote in APPROVING_VOTES for who, vote in votes):
-        why = "approved by me"
-    elif any(who != mine and vote in REJECTING_VOTES for who, vote in votes):
-        why = "waiting on the author"
+    elif voted := vote_skip(mine, votes):
+        why = voted
     elif waits_on_author(repo, user, number):
         return Review(url, sha, "waiting on the author", held=True)
     else:

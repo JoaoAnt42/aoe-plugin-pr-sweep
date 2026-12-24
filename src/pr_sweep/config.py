@@ -62,6 +62,8 @@ class Repo:
     project: str = ""
     gitlab_host: str = ""
     worklog_project: str = ""
+    review_requested: bool = False
+    review_prompt: str = ""
 
 
 @dataclass
@@ -204,8 +206,17 @@ def _build_repo(item: dict[str, Any], gitlab_hosts: Sequence[str]) -> Repo:
         name=name,
         gitlab_host=info.get("gitlab_host", ""),
         worklog_project=_text(item.get("worklog_project")),
+        review_requested=_flag(item.get("review_requested"), default=False),
+        review_prompt=_text(item.get("review_prompt")),
         **fields,
     )
+
+
+def _supported(repo: Repo, label: str, lines: list[str]) -> Repo:
+    if repo.host == "gitlab" and repo.review_requested:
+        lines.append(f"{label} {repo.repo}: review_requested is not supported on GitLab")
+        repo.review_requested = False
+    return repo
 
 
 def _load_repos(raw: Any, cfg: Config) -> None:
@@ -222,7 +233,7 @@ def _load_repos(raw: Any, cfg: Config) -> None:
             continue
         profile = _text(item.get("profile"))
         try:
-            cfg.repos.append(_build_repo(item, cfg.gitlab_hosts))
+            cfg.repos.append(_supported(_build_repo(item, cfg.gitlab_hosts), label, cfg.lines))
         except ValueError as error:
             cfg.lines.append(_item_problem(label, item.get("repo"), error))
             if profile:
