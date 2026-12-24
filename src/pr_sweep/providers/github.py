@@ -71,7 +71,10 @@ query($ids: [ID!]!) {
 }
 """
 
-REVIEW_QUERY = """
+REVIEW_REQUESTS = "reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } } } }"
+
+REVIEW_QUERY = (
+    """
 query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
     pageInfo { hasNextPage }
@@ -81,13 +84,18 @@ query($q: String!) {
         author { login __typename }
         commits(last: 1) { nodes { commit { committedDate } } }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
+        """
+    + REVIEW_REQUESTS
+    + """
       }
     }
   }
 }
 """
+)
 
-WAITING_QUERY = """
+WAITING_QUERY = (
+    """
 query($q: String!) {
   search(query: $q, type: ISSUE, first: 100) {
     pageInfo { hasNextPage }
@@ -98,11 +106,15 @@ query($q: String!) {
         commits(last: 1) { nodes { commit { committedDate } } }
         comments(last: 100) { nodes { author { login __typename } createdAt } }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
+        """
+    + REVIEW_REQUESTS
+    + """
       }
     }
   }
 }
 """
+)
 
 REVIEW_THREADS_QUERY = """
 query($id: ID!) {
@@ -377,14 +389,30 @@ def author_of(node: Any) -> tuple[str, str]:
     return typed(author, str, "login"), typed(author, str, "__typename")
 
 
-def read_review(repo: Repo, cfg: Config, token: str, node: Any, cutoff: datetime | None = None) -> Review:
+def asks_for(node: Any, account: str) -> bool:
+    requested = [item["requestedReviewer"] for item in typed(node, list, "reviewRequests", "nodes")]
+    users = [
+        typed(who, str, "login").lower()
+        for who in requested
+        if who is not None and typed(who, str, "__typename") == "User"
+    ]
+    return account.lower() in users
+
+
+def read_review(repo: Repo, cfg: Config, token: str, node: Any, cutoff: datetime | None = None) -> Review | None:
     draft, url, sha = typed(node, bool, "isDraft"), typed(node, str, "url"), typed(node, str, "headRefOid")
     login, typename = author_of(node)
+    bot = typename == "Bot" or is_bot(login, cfg.ignore_logins)
+    if repo.review_requested:
+        if not (draft or bot) and asks_for(node, repo.gh_account):
+            return Review(url, sha, None)
+        if not repo.review:
+            return None
     votes = review_votes(node)
     skip: str | None
     if draft:
         skip = "draft"
-    elif typename == "Bot" or is_bot(login, cfg.ignore_logins):
+    elif bot:
         skip = "bot"
     else:
         skip = stale_skip(cfg, cutoff, lambda: commit_date(node)) or vote_skip(repo.gh_account, votes, sha)
@@ -396,7 +424,8 @@ def read_review(repo: Repo, cfg: Config, token: str, node: Any, cutoff: datetime
 
 
 def list_others(repo: Repo, cfg: Config, token: str, cutoff: datetime | None = None) -> tuple[list[Review], list[str]]:
-    nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:", token)
+    qualifier = "user-review-requested:" if repo.review_requested and not repo.review else "-author:"
+    nodes = search_nodes(repo, cfg, REVIEW_QUERY, qualifier, token)
     reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, token, node, cutoff))
     return reviews, failures
 
@@ -407,9 +436,13 @@ def read_waiting(repo: Repo, cfg: Config, node: Any, cutoff: datetime) -> Waitin
     committed = commit_date(node)
     draft = typed(node, bool, "isDraft")
     decision = None if node["reviewDecision"] is None else typed(node, str, "reviewDecision")
-    if draft or decision == "APPROVED" or typename == "Bot" or is_bot(login, cfg.ignore_logins) or committed < cutoff:
+    if draft or typename == "Bot" or is_bot(login, cfg.ignore_logins):
         return None
     account = repo.gh_account
+    if asks_for(node, account):
+        return Waiting(url, title, login, committed, asked=True)
+    if decision == "APPROVED" or committed < cutoff:
+        return None
     votes = review_votes(node)
     submitted = [vote for vote in votes if vote[1] not in ("PENDING", "DISMISSED")]
     bots = {

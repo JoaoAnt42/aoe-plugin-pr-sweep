@@ -439,3 +439,17 @@ def test_a_repo_item_keeps_its_worklog_project_which_is_empty_by_default(tmp_pat
     cfg = config.load({"repos": [{**item(path), "worklog_project": "Acme"}, item(path)]})
 
     assert [repo.worklog_project for repo in cfg.repos] == ["Acme", ""]
+
+
+def test_a_repo_item_reads_review_requested_and_review_prompt_which_are_off_and_empty_by_default(tmp_path, origins):
+    path = checkout(tmp_path, "code", origins, GITHUB_ORIGIN)
+    given = {**item(path), "review_requested": True, "review_prompt": "  /review_aoe {url} \n"}
+    mistyped = {**item(path), "review_requested": "true", "review_prompt": 5}
+
+    cfg = config.load({"repos": [given, item(path), mistyped]})
+
+    assert [(getattr(repo, "review_requested", None), getattr(repo, "review_prompt", None)) for repo in cfg.repos] == [
+        (True, "/review_aoe {url}"),
+        (False, ""),
+        (False, ""),
+    ]

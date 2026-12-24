@@ -71,6 +71,20 @@ type = "bool"
 default = false
 
 [[settings.fields]]
+key = "review_requested"
+label = "Review PRs that ask for me"
+description = "Open a review session for PRs that request your review by name, even with review off. GitHub and Azure DevOps only."
+type = "bool"
+default = false
+
+[[settings.fields]]
+key = "review_prompt"
+label = "Review prompt"
+description = "Replaces the global review prompt for this repository. {url} and {repo} are replaced. Empty uses the global one."
+type = "string"
+default = ""
+
+[[settings.fields]]
 key = "worklog_project"
 label = "Worklog project"
 description = "Lists other people's PRs that wait for your review under this project in to-review.json. GitHub and Azure DevOps only. Empty means not listed."

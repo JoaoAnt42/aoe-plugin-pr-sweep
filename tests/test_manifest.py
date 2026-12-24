@@ -122,3 +122,13 @@ def test_the_manifest_declares_worklog_project_as_an_optional_repo_string_empty_
     assert "worklog_project" in fields
     assert (fields["worklog_project"]["type"], fields["worklog_project"]["default"]) == ("string", "")
     assert not fields["worklog_project"].get("required")
+
+
+@pytest.mark.parametrize(
+    ("key", "kind", "default"), [("review_requested", "bool", False), ("review_prompt", "string", "")]
+)
+def test_the_manifest_declares_the_review_request_repo_settings_off_by_default(key, kind, default):
+    fields = {field["key"]: field for field in SETTINGS["repos"]["fields"]}
+    assert key in fields
+    assert (fields[key]["type"], fields[key]["default"]) == (kind, default)
+    assert not fields[key].get("required")

@@ -53,3 +53,4 @@ class Waiting(NamedTuple):
     title: str
     author: str
     committed_at: datetime
+    asked: bool = False

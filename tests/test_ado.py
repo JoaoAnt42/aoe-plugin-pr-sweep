@@ -575,7 +575,7 @@ MY_ID = identity(harness.ME_SHOP)
 THEIR_ID = identity("rev-a@shop.example")
 AUTHOR_ID = identity("dev-x@shop.example")
 TEAM_ID = identity("vstfs:///Classification/TeamProject/00000000\\Reviewers", "[Shop]\\Reviewers")
-BUILD_ID = identity("Build\\00000000-0000-0000-0000-000000000000", harness.BUILD_BOT["displayName"])
+BUILD_ID = identity(harness.BUILD_SERVICE["uniqueName"], harness.BUILD_SERVICE["displayName"])
 
 
 def voting(who, vote):
@@ -627,13 +627,13 @@ def h(tmp_path, monkeypatch):
     return found
 
 
-def list_waiting(h, prs, threads):
+def list_waiting(h, prs, threads, user=harness.ME_SHOP):
     h.add_shop(review_only=True, review_prs=prs)
     for pr in prs:
         number = pr["pullRequestId"]
         h.fake.az_threads.setdefault(number, harness.threads_answer(*threads.get(number, [])))
         h.fake.az_iterations.setdefault(number, harness.iterations_answer(FIRST_PUSH, LAST_PUSH))
-    return ado.list_waiting(h.repos[0], h.config(), harness.ME_SHOP, harness.WAITING_CUTOFF)
+    return ado.list_waiting(h.repos[0], h.config(), user, harness.WAITING_CUTOFF)
 
 
 WAITING_CASES = {
@@ -749,6 +749,74 @@ def test_list_waiting_lists_only_the_prs_that_wait_for_my_review(h, listed, left
         for number, (name, case) in enumerate(listed.items(), 1)
     )
     assert h.fake.unexpected == []
+
+
+DECLINED = {**voting(MY_ID, 0), "hasDeclined": True}
+ASKED_CASES = {
+    "me, not voted": (dict(reviewers=[voting(MY_ID, 0)]), True),
+    "me under another casing": (dict(reviewers=[voting(identity(harness.ME_SHOP.upper()), 0)]), True),
+    "31 days old": (dict(reviewers=[voting(MY_ID, 0)], committed=harness.AGED_31_DAYS), True),
+    "approved by another": (dict(reviewers=[voting(MY_ID, 0), voting(THEIR_ID, 10)]), True),
+    "another's -5 after the last iteration": (
+        dict(reviewers=[voting(MY_ID, 0), voting(THEIR_ID, -5)], threads=[voted(1, THEIR_ID, -5, AFTER_PUSH)]),
+        True,
+    ),
+    "my comment after the last iteration": (
+        dict(reviewers=[voting(MY_ID, 0)], threads=[said(1, (MY_ID, AFTER_PUSH))]),
+        True,
+    ),
+    "from a fork": (dict(reviewers=[voting(MY_ID, 0)], fork=True), True),
+    "no reviewers": (dict(), False),
+    "another has not voted": (dict(reviewers=[voting(THEIR_ID, 0)]), False),
+    "only a team": (dict(reviewers=[team(0)]), False),
+    "declined": (dict(reviewers=[DECLINED]), False),
+    "voted": (dict(reviewers=[voting(MY_ID, 10)]), False),
+    "draft": (dict(reviewers=[voting(MY_ID, 0)], draft=True), None),
+    "mine": (dict(reviewers=[voting(MY_ID, 0)], author=MY_ID), None),
+    "ignored login": (dict(reviewers=[voting(MY_ID, 0)], author=identity("ci-bot")), None),
+    "build service": (dict(reviewers=[voting(MY_ID, 0)], author=BUILD_ID), None),
+    "31 days old, only a team": (dict(reviewers=[team(0)], committed=harness.AGED_31_DAYS), None),
+    "31 days old, declined": (dict(reviewers=[DECLINED], committed=harness.AGED_31_DAYS), None),
+    "31 days old, voted": (dict(reviewers=[voting(MY_ID, -5)], committed=harness.AGED_31_DAYS), None),
+}
+
+
+def test_list_waiting_marks_and_lists_the_prs_that_ask_for_my_review(h):
+    prs, threads = [], {}
+    for number, (name, (case, _)) in enumerate(ASKED_CASES.items(), 1):
+        kwargs = dict(case)
+        threads[number] = kwargs.pop("threads", [])
+        prs.append(waiting_pr(number, title=name, **kwargs))
+
+    found, failures = list_waiting(h, prs, threads, harness.ME_SHOP.title())
+
+    assert failures == []
+    assert {pr.title: getattr(pr, "asked", None) for pr in found} == {
+        name: asked for name, (_, asked) in ASKED_CASES.items() if asked is not None
+    }
+    assert h.fake.unexpected == []
+
+
+BAD_REVIEWERS = {
+    "no reviewers field": lambda node: node.pop("reviewers"),
+    "reviewers not a list": lambda node: node.update(reviewers=None),
+    "reviewer without a vote": lambda node: node["reviewers"][0].pop("vote"),
+    "vote not a number": lambda node: node["reviewers"][0].update(vote="0"),
+    "reviewer without a uniqueName": lambda node: node["reviewers"][0].pop("uniqueName"),
+    "uniqueName not a string": lambda node: node["reviewers"][0].update(uniqueName=5),
+}
+
+
+@pytest.mark.parametrize("damage", list(BAD_REVIEWERS.values()), ids=list(BAD_REVIEWERS))
+def test_list_waiting_records_an_error_for_malformed_reviewers(h, damage):
+    bad = waiting_pr(1, reviewers=[voting(MY_ID, 0)])
+    damage(bad)
+
+    found, failures = list_waiting(h, [bad, waiting_pr(2)], {})
+
+    assert [(pr.url, getattr(pr, "asked", None)) for pr in found] == [(harness.shop_url(2), False)]
+    assert len(failures) == 1
+    assert failures[0].startswith(harness.shop_url(1) + ": ")
 
 
 ERROR_BODY = {"message": "TF400813: not authorized", "typeKey": "UnauthorizedRequestException"}

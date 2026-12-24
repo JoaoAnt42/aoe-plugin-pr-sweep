@@ -28,8 +28,8 @@ Then set it up in `config.toml` (see [Setting it up in `config.toml`](#setting-i
 | `frequency_minutes` | 20 | Minutes between runs (1 to 1440). Changing it restarts the countdown. |
 | `dry_run` | on | Computes everything and lists what it would do, but launches nothing and records nothing as sent. |
 | `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
-| `review_prompt` | `Review the pull request {url}. Draft your review, show it, and go on to the next; post nothing until the user says so. Never check out its branch in this checkout. Run its code (tests, builds, scripts) only if the PR's author_association in the GitHub API is OWNER, MEMBER or COLLABORATOR, and then in a git worktree of its own; otherwise, and for every Azure DevOps or GitLab PR, review the diff only and say so.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. |
-| `review_max_age_days` | 7 | Skips other people's PRs whose newest commit is older than this many days. They show as `skip: older than <n> days`. 0 reviews PRs of any age (0 to 365). |
+| `review_prompt` | `Review the pull request {url}. Draft your review, show it, and go on to the next; post nothing until the user says so. Never check out its branch in this checkout. Run its code (tests, builds, scripts) only if the PR's author_association in the GitHub API is OWNER, MEMBER or COLLABORATOR, and then in a git worktree of its own; otherwise, and for every Azure DevOps or GitLab PR, review the diff only and say so.` | Sent for each other-author PR due for review. `{url}` and `{repo}` are replaced. A repository's own `review_prompt` replaces it. |
+| `review_max_age_days` | 7 | Skips other people's PRs whose newest commit is older than this many days. They show as `skip: older than <n> days`. 0 reviews PRs of any age (0 to 365). With `review_requested` on, it doesn't apply to PRs that [ask for your review](#review-sessions-for-prs-that-ask-for-you). |
 | `ignore_logins` | `*[bot]` | Logins whose comments need no action. Globs on the plain login: GitHub App logins have no `[bot]` suffix, so list them as `coderabbitai`. See below. |
 | `ignore_checks` | empty | Names of checks that don't count when deciding if CI is red. GitHub only. Globs on the check name. See below. |
 | `gh_path` | `gh` | The `gh` executable to run. |
@@ -58,6 +58,8 @@ Text in a prompt other than its placeholders is sent as typed.
 | `gh_account` | empty | GitHub account whose token lists your PRs (`gh auth token -u <account>`). GitHub only. |
 | `sweep` | on | Send my open PRs that need action to sessions. |
 | `review` | off | Open one review session per run for other people's PRs that are due. |
+| `review_requested` | off | Open a review session for PRs that ask for your review, even with `review` off. GitHub and Azure DevOps only. See [Review sessions for PRs that ask for you](#review-sessions-for-prs-that-ask-for-you). |
+| `review_prompt` | empty | Replaces the global `review_prompt` for this repository's review sessions. `{url}` and `{repo}` are replaced. Empty uses the global one. |
 | `worklog_project` | empty | Lists other people's PRs that wait for your review under this project. Empty means not listed. See [PRs that wait for your review](#prs-that-wait-for-your-review). |
 | `merge_command` | empty | Command shown in the ready list. `{url}` is replaced with the PR's url. Empty uses `gh pr merge`, `az repos pr update` or `glab mr merge`. |
 | `azure_config_dir` | empty | Sets `AZURE_CONFIG_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
@@ -83,9 +85,14 @@ If a person other than you replies in the thread, it blocks again and is sent ag
 
 ### PRs that wait for your review
 
-Set `worklog_project` on a repository to list other people's PRs that wait for your review. Use the project name as `tasks projects` prints it. It works on GitHub and Azure DevOps, with `review` on or off. The list opens no session and doesn't change which reviews are launched.
+Set `worklog_project` on a repository to list other people's PRs that wait for your review. Use the project name as `tasks projects` prints it. It works on GitHub and Azure DevOps, with `review` on or off. The list itself opens no session and doesn't change which reviews are launched. For sessions, see [Review sessions for PRs that ask for you](#review-sessions-for-prs-that-ask-for-you).
 
-A PR is listed when all of this is true:
+A PR that asks for your review is listed whatever its age, its approvals, other people's reviews or your earlier reviews and comments. Drafts and PRs by bots stay out. A PR asks for your review when:
+
+- On GitHub, a review request names `gh_account`. A team's request doesn't count.
+- On Azure DevOps, you're a reviewer by name, and you haven't voted or declined. A team you're in doesn't count. PRs you wrote and PRs by the organization's build service stay out.
+
+Any other PR is listed when all of this is true:
 
 - Someone else wrote it, and not a bot.
 - It isn't a draft.
@@ -95,7 +102,28 @@ A PR is listed when all of this is true:
 
 GitHub gives only the date of a commit, not of the push. A commit made before your comment and pushed after it stays hidden until the next one.
 
-Each run writes the list to `to-review.json` in the [state directory](#state), in a dry run too. A run that is stopped doesn't write it. A repository that can't be read is written with its error, and the others are not affected. A PR is marked as opened when `state.json` says a review session was opened for it.
+Each run writes the list to `to-review.json` in the [state directory](#state), in a dry run too. A run that is stopped doesn't write it. A repository that can't be read is written with its error, and the others are not affected. A PR is marked as opened when `state.json` says a review session was opened for it. Its `asked` field is `true` when it asks for your review.
+
+### Review sessions for PRs that ask for you
+
+Set `review_requested` on a repository to open a review session for the PRs that ask for your review. The switch is all it needs: `review` can be off and `worklog_project` empty. It works on GitHub and Azure DevOps. On GitLab, the run says it isn't supported and treats it as off.
+
+[PRs that wait for your review](#prs-that-wait-for-your-review) says when a PR asks for your review. On Azure DevOps, a PR from a fork opens no session.
+
+With `review` off, no other PR opens a session. With `review` on, the other PRs are picked as before. All of them go to the `review-<repo>` session.
+
+The same PR opens again:
+
+- After a new commit.
+- With `review` off, also after a run saw it stop asking (request removed, or PR back in draft) and a later run sees it asking again.
+
+A run with the [gate](#gate) closed sees it stop asking too. A `dry_run` one doesn't.
+
+With `review` on, asking again for a commit that already had a session opens nothing until a new commit. The author's reply to your comment opens nothing either while the PR still asks for you.
+
+A live session PR Sweep opened on the profile still holds the PR back, a stopped one too. See [How sessions are launched](#how-sessions-are-launched).
+
+The PR's author can start this session by asking for your review. Make sure your prompt limits running the PR's code, as the default `review_prompt` does.
 
 ### GitLab (experimental)
 
@@ -303,7 +331,7 @@ Status shows in the PR Sweep home pane on the web overview (last run, next run, 
 
 ## How a run decides
 
-This covers your own PRs (`sweep`). Other people's PRs due for review (`review`) go to one review session per repository instead.
+This covers your own PRs (`sweep`). Other people's PRs due for review (`review`, `review_requested`) go to one review session per repository instead.
 
 With `dry_run` off, a run checks the [gate](#gate) first. While the gate is closed, the run is a [dry run](#dry-run): it decides what each PR needs but sends nothing.
 
@@ -427,6 +455,7 @@ Because sessions are created through the CLI and not through the host's plugin s
 State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-sweep/` when `XDG_STATE_HOME` isn't set.
 
 - `state.json` records what has been sent, so a PR isn't sent twice. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
+- `state.json` has a `review:<url>` key for each PR a review session was opened for. With `review_requested` on and `review` off, the key is dropped once the PR no longer asks for your review.
 - `status.json` holds the last and next run times and the last run's lines.
 - `to-review.json` holds the [PRs that wait for your review](#prs-that-wait-for-your-review). Each run replaces it whole. It is only written when a repository has `worklog_project` set. When none has it any more, an existing file is replaced with an empty list.
 - `state.json` also has a `stalled:<profile>:<session id>` key for each stalled session already sent. Its value is the list of reasons sent. The key is dropped when the session is no longer stalled, or when its profile is no longer configured.
