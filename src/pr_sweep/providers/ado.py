@@ -244,7 +244,7 @@ def reviewer_votes(node: Any, *, teams: bool = True) -> list[tuple[str, int]]:
 
 
 def names_me(node: Any, user: str) -> bool:
-    present = {**node, "reviewers": [item for item in typed(node, list, "reviewers") if not item.get("hasDeclined")]}
+    present = {"reviewers": [item for item in typed(node, list, "reviewers") if not item.get("hasDeclined")]}
     return (user.lower(), 0) in reviewer_votes(present, teams=False)
 
 

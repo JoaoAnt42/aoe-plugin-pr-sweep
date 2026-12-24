@@ -333,7 +333,7 @@ Status shows in the PR Sweep home pane on the web overview (last run, next run, 
 
 This covers your own PRs (`sweep`). Other people's PRs due for review (`review`, `review_requested`) go to one review session per repository instead.
 
-With `dry_run` off, a run checks the [gate](#gate) first. While the gate is closed, the run is a [dry run](#dry-run): it decides what each PR needs but sends nothing. It still forgets the PRs that [stopped asking for your review](#review-sessions-for-prs-that-ask-for-you).
+With `dry_run` off, a run checks the [gate](#gate) first. While the gate is closed, the run is a [dry run](#dry-run): it decides what each PR needs but sends nothing.
 
 For each of your open PRs (drafts are skipped), a run collects these items:
 
