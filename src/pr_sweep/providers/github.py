@@ -98,6 +98,7 @@ query($q: String!) {
         commits(last: 1) { nodes { commit { committedDate } } }
         comments(last: 100) { nodes { author { login __typename } createdAt } }
         reviews(last: 100) { pageInfo { hasPreviousPage } nodes { author { login __typename } state commit { oid } } }
+        reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } } } }
       }
     }
   }
@@ -377,6 +378,16 @@ def author_of(node: Any) -> tuple[str, str]:
     return typed(author, str, "login"), typed(author, str, "__typename")
 
 
+def asks_for(node: Any, account: str) -> bool:
+    requested = [item["requestedReviewer"] for item in typed(node, list, "reviewRequests", "nodes")]
+    users = [
+        typed(who, str, "login").lower()
+        for who in requested
+        if who is not None and typed(who, str, "__typename") == "User"
+    ]
+    return account.lower() in users
+
+
 def read_review(repo: Repo, cfg: Config, token: str, node: Any, cutoff: datetime | None = None) -> Review:
     draft, url, sha = typed(node, bool, "isDraft"), typed(node, str, "url"), typed(node, str, "headRefOid")
     login, typename = author_of(node)
@@ -407,9 +418,13 @@ def read_waiting(repo: Repo, cfg: Config, node: Any, cutoff: datetime) -> Waitin
     committed = commit_date(node)
     draft = typed(node, bool, "isDraft")
     decision = None if node["reviewDecision"] is None else typed(node, str, "reviewDecision")
-    if draft or decision == "APPROVED" or typename == "Bot" or is_bot(login, cfg.ignore_logins) or committed < cutoff:
+    if draft or typename == "Bot" or is_bot(login, cfg.ignore_logins):
         return None
     account = repo.gh_account
+    if asks_for(node, account):
+        return Waiting(url, title, login, committed, asked=True)
+    if decision == "APPROVED" or committed < cutoff:
+        return None
     votes = review_votes(node)
     submitted = [vote for vote in votes if vote[1] not in ("PENDING", "DISMISSED")]
     bots = {

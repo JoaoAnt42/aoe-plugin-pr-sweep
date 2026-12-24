@@ -85,7 +85,12 @@ If a person other than you replies in the thread, it blocks again and is sent ag
 
 Set `worklog_project` on a repository to list other people's PRs that wait for your review. Use the project name as `tasks projects` prints it. It works on GitHub and Azure DevOps, with `review` on or off. The list opens no session and doesn't change which reviews are launched.
 
-A PR is listed when all of this is true:
+A PR that asks for your review is listed whatever its age, its approvals, other people's reviews or your earlier reviews and comments. Drafts and PRs by bots stay out. A PR asks for your review when:
+
+- On GitHub, a review request names `gh_account`. A team's request doesn't count.
+- On Azure DevOps, you're a reviewer by name, and you haven't voted or declined. A team you're in doesn't count. PRs you wrote and PRs by the organization's build service stay out.
+
+Any other PR is listed when all of this is true:
 
 - Someone else wrote it, and not a bot.
 - It isn't a draft.
@@ -95,7 +100,7 @@ A PR is listed when all of this is true:
 
 GitHub gives only the date of a commit, not of the push. A commit made before your comment and pushed after it stays hidden until the next one.
 
-Each run writes the list to `to-review.json` in the [state directory](#state), in a dry run too. A run that is stopped doesn't write it. A repository that can't be read is written with its error, and the others are not affected. A PR is marked as opened when `state.json` says a review session was opened for it.
+Each run writes the list to `to-review.json` in the [state directory](#state), in a dry run too. A run that is stopped doesn't write it. A repository that can't be read is written with its error, and the others are not affected. A PR is marked as opened when `state.json` says a review session was opened for it. Its `asked` field is `true` when it asks for your review.
 
 ### GitLab (experimental)
 

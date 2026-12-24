@@ -239,7 +239,7 @@ def reviewer_votes(node: Any, *, teams: bool = True) -> list[tuple[str, int]]:
     return [
         (typed(item, str, "uniqueName").lower(), typed(item, int, "vote"))
         for item in typed(node, list, "reviewers")
-        if teams or item.get("isContainer") is not True
+        if (teams or item.get("isContainer") is not True) and item.get("hasDeclined") is not True
     ]
 
 
@@ -316,9 +316,12 @@ def read_ado_waiting(  # noqa: PLR0913, PLR0917
     if typed(node, bool, "isDraft") or creator.lower() == mine or bot:
         return None
     votes = reviewer_votes(node, teams=False)
-    if any(who != mine and vote in APPROVING_VOTES for who, vote in votes):
+    asked = (mine, 0) in votes
+    if not asked and any(who != mine and vote in APPROVING_VOTES for who, vote in votes):
         return None
     committed = commit_date(repo, typed(node, str, "lastMergeSourceCommit", "commitId"))
+    if asked:
+        return Waiting(url, title, creator, committed, asked=True)
     if committed < cutoff:
         return None
     pushed = pushed_at(repo, number)
