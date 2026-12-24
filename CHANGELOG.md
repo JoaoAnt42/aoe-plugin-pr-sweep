@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.11.0...v0.12.0) (2026-12-24)
+
+
+### Features
+
+* open a review session for the pull requests that ask for my review ([#60](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/60)) ([81d1b14](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/81d1b1488aa1cd6d4dc036a56579ff8067209e8f))
+
 ## [0.11.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.10.0...v0.11.0) (2026-12-23)
 
 
