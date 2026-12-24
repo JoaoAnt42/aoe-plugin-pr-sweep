@@ -63,6 +63,7 @@ class Context:
     checked: set[str] = field(default_factory=set)
     partial: set[str] = field(default_factory=set)
     cutoff: datetime | None = None
+    gate_closed: bool = False
 
     def say(self, line: str) -> None:
         self.lines.append(line)
@@ -262,8 +263,8 @@ def list_repo(ctx: Context, repo: Repo, *, mine: bool) -> Listing | None:
     return Listing(found, drafts, failed)
 
 
-def prune_repo(ctx: Context, repo: Repo, listed: list[str | None], prefixes: tuple[str, ...]) -> None:
-    if ctx.cfg.dry_run or not all(listed):
+def prune_repo(ctx: Context, repo: Repo, listed: list[str | None], prefixes: tuple[str, ...], *, dry_run: bool) -> None:
+    if dry_run or not all(listed):
         return
     prefix = url_prefix(repo)
     owned = {key: ids for key, ids in ctx.state.items() if any(key.startswith(head + prefix) for head in prefixes)}
@@ -431,7 +432,7 @@ def sweep_repo(ctx: Context, repo: Repo) -> None:
     if listing is None:
         return
     prs, drafts, failed = listing
-    prune_repo(ctx, repo, [*(pr.url for pr in prs), *drafts, *failed], ("",))
+    prune_repo(ctx, repo, [*(pr.url for pr in prs), *drafts, *failed], ("",), dry_run=ctx.cfg.dry_run)
     if not prs and not failed:
         ctx.say(f"{repo.name}: no open PRs")
     for pr in prs:
@@ -501,7 +502,13 @@ def review_repo(ctx: Context, repo: Repo) -> None:
     if listing is None:
         return
     reviews, _, failed = listing
-    prune_repo(ctx, repo, [*(review.url for review in reviews), *failed], ("review:", "review-wait:", "review-held:"))
+    prune_repo(
+        ctx,
+        repo,
+        [*(review.url for review in reviews), *failed],
+        ("review:", "review-wait:", "review-held:"),
+        dry_run=ctx.cfg.dry_run and (repo.review or not ctx.gate_closed),
+    )
     if not reviews and not failed:
         nothing = "no PRs to review" if repo.review else "no PRs ask for your review"
         ctx.say(f"{repo.name}: {nothing}")
@@ -679,11 +686,13 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
         if not lines:
             lines.append("no repos configured")
         return only_write_worklog(cfg, state_dir, stop, lines)
+    gate_closed = False
     if cfg.gate and not cfg.dry_run:
         is_open, note = check_gate(cfg.gate)
         if note:
             lines.append(note)
         if not is_open:
+            gate_closed = True
             cfg = replace(cfg, dry_run=True)
     try:
         state = load_state(state_dir)
@@ -691,7 +700,17 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
         return only_write_worklog(cfg, state_dir, stop, [*lines, str(error)], 1)
     launch = Ctx(state_dir=state_dir / "kickoffs")
     cutoff = datetime.now(UTC) - timedelta(days=cfg.review_max_age_days) if cfg.review_max_age_days else None
-    ctx = Context(cfg, state_dir, state, launch, stop, lines, partial=set(cfg.partial_profiles), cutoff=cutoff)
+    ctx = Context(
+        cfg,
+        state_dir,
+        state,
+        launch,
+        stop,
+        lines,
+        partial=set(cfg.partial_profiles),
+        cutoff=cutoff,
+        gate_closed=gate_closed,
+    )
     opened = set(state)
     check_all_stalls(ctx)
     passes = [(sweep_repo, repo) for repo in cfg.repos if repo.sweep]

@@ -376,6 +376,7 @@ REV_A = person("rev-a@shop.example", "Rev A")
 REV_B = person("rev-b@shop.example", "Rev B")
 ME = person(ME_SHOP, "Me Dev")
 BUILD_BOT = person("", "Storefront Build Service (example-org)")
+BUILD_SERVICE = person("Build\\00000000-0000-0000-0000-000000000000", BUILD_BOT["displayName"])
 
 
 def glab_url(path, number, host=GITLAB_HOST):
@@ -560,7 +561,7 @@ class Fake:
         if cmd[:3] == [GH, "api", "graphql"]:
             if "nodes(ids" in joined:
                 return self.thread_lookup(joined, env)
-            asked = re.search(r"repo:([^\s\"\\]+) is:pr is:open -author:([^\s\"\\]+)", joined)
+            asked = re.search(r"repo:([^\s\"\\]+) is:pr is:open (?:-author|user-review-requested):([^\s\"\\]+)", joined)
             if asked:
                 self.review_graphql.append((asked.group(1), asked.group(2), env))
                 answer = self.review_search.get(asked.group(1), search_answer([]))

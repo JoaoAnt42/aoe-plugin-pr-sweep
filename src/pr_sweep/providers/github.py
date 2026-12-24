@@ -424,7 +424,8 @@ def read_review(repo: Repo, cfg: Config, token: str, node: Any, cutoff: datetime
 
 
 def list_others(repo: Repo, cfg: Config, token: str, cutoff: datetime | None = None) -> tuple[list[Review], list[str]]:
-    nodes = search_nodes(repo, cfg, REVIEW_QUERY, "-author:", token)
+    qualifier = "user-review-requested:" if repo.review_requested and not repo.review else "-author:"
+    nodes = search_nodes(repo, cfg, REVIEW_QUERY, qualifier, token)
     reviews, failures, _ = collect(nodes, github_url, lambda node, _: read_review(repo, cfg, token, node, cutoff))
     return reviews, failures
 

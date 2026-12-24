@@ -239,21 +239,13 @@ def reviewer_votes(node: Any, *, teams: bool = True) -> list[tuple[str, int]]:
     return [
         (typed(item, str, "uniqueName").lower(), typed(item, int, "vote"))
         for item in typed(node, list, "reviewers")
-        if (teams or item.get("isContainer") is not True) and item.get("hasDeclined") is not True
+        if teams or item.get("isContainer") is not True
     ]
 
 
-def asked_of_me(repo: Repo, cfg: Config, user: str, node: Any) -> bool:
-    creator = typed(node, str, "createdBy", "uniqueName")
-    if (
-        typed(node, bool, "isDraft")
-        or creator.lower() == user.lower()
-        or is_bot(creator, cfg.ignore_logins)
-        or is_build_service(repo, typed(node, str, "createdBy", "displayName"))
-        or node.get("forkSource") is not None
-    ):
-        return False
-    return (user.lower(), 0) in reviewer_votes(node, teams=False)
+def names_me(node: Any, user: str) -> bool:
+    present = {**node, "reviewers": [item for item in typed(node, list, "reviewers") if not item.get("hasDeclined")]}
+    return (user.lower(), 0) in reviewer_votes(present, teams=False)
 
 
 def vote_skip(user: str, votes: list[tuple[str, int]]) -> str | None:
@@ -272,11 +264,7 @@ def read_ado_review(  # noqa: PLR0913, PLR0917
     creator = typed(node, str, "createdBy", "uniqueName")
     sha = typed(node, str, "lastMergeSourceCommit", "commitId")
     mine = user.lower()
-    if repo.review_requested and asked_of_me(repo, cfg, user, node):
-        return Review(url, sha, None)
-    if repo.review_requested and not repo.review:
-        return None
-    votes = reviewer_votes(node)
+    why = None
     if draft:
         why = "draft"
     elif creator.lower() == mine:
@@ -285,14 +273,16 @@ def read_ado_review(  # noqa: PLR0913, PLR0917
         why = "bot"
     elif node.get("forkSource") is not None:
         why = "fork with no remote"
-    elif stale := stale_skip(cfg, cutoff, lambda: commit_date(repo, sha)):
-        why = stale
-    elif voted := vote_skip(mine, votes):
-        why = voted
-    elif waits_on_author(repo, user, number):
+    if repo.review_requested:
+        built = is_build_service(repo, typed(node, str, "createdBy", "displayName"))
+        if why is None and not built and names_me(node, user):
+            return Review(url, sha, None)
+        if not repo.review:
+            return None
+    votes = reviewer_votes(node)
+    why = why or stale_skip(cfg, cutoff, lambda: commit_date(repo, sha)) or vote_skip(mine, votes)
+    if why is None and waits_on_author(repo, user, number):
         return Review(url, sha, "waiting on the author", held=True)
-    else:
-        why = None
     return Review(url, sha, why)
 
 
@@ -339,7 +329,7 @@ def read_ado_waiting(  # noqa: PLR0913, PLR0917
     if typed(node, bool, "isDraft") or creator.lower() == mine or bot:
         return None
     votes = reviewer_votes(node, teams=False)
-    asked = (mine, 0) in votes
+    asked = names_me(node, user)
     if not asked and any(who != mine and vote in APPROVING_VOTES for who, vote in votes):
         return None
     committed = commit_date(repo, typed(node, str, "lastMergeSourceCommit", "commitId"))

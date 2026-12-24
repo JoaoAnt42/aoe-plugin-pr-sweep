@@ -575,7 +575,7 @@ MY_ID = identity(harness.ME_SHOP)
 THEIR_ID = identity("rev-a@shop.example")
 AUTHOR_ID = identity("dev-x@shop.example")
 TEAM_ID = identity("vstfs:///Classification/TeamProject/00000000\\Reviewers", "[Shop]\\Reviewers")
-BUILD_ID = identity("Build\\00000000-0000-0000-0000-000000000000", harness.BUILD_BOT["displayName"])
+BUILD_ID = identity(harness.BUILD_SERVICE["uniqueName"], harness.BUILD_SERVICE["displayName"])
 
 
 def voting(who, vote):
@@ -627,13 +627,13 @@ def h(tmp_path, monkeypatch):
     return found
 
 
-def list_waiting(h, prs, threads):
+def list_waiting(h, prs, threads, user=harness.ME_SHOP):
     h.add_shop(review_only=True, review_prs=prs)
     for pr in prs:
         number = pr["pullRequestId"]
         h.fake.az_threads.setdefault(number, harness.threads_answer(*threads.get(number, [])))
         h.fake.az_iterations.setdefault(number, harness.iterations_answer(FIRST_PUSH, LAST_PUSH))
-    return ado.list_waiting(h.repos[0], h.config(), harness.ME_SHOP, harness.WAITING_CUTOFF)
+    return ado.list_waiting(h.repos[0], h.config(), user, harness.WAITING_CUTOFF)
 
 
 WAITING_CASES = {
@@ -788,7 +788,7 @@ def test_list_waiting_marks_and_lists_the_prs_that_ask_for_my_review(h):
         threads[number] = kwargs.pop("threads", [])
         prs.append(waiting_pr(number, title=name, **kwargs))
 
-    found, failures = list_waiting(h, prs, threads)
+    found, failures = list_waiting(h, prs, threads, harness.ME_SHOP.title())
 
     assert failures == []
     assert {pr.title: getattr(pr, "asked", None) for pr in found} == {

@@ -36,6 +36,7 @@ from harness import (
     ME_LEDGER,
     ME_SHOP,
     BUILD_BOT,
+    BUILD_SERVICE,
     Bot,
     Harness,
     ado_pr,
@@ -4607,6 +4608,13 @@ def test_with_review_off_only_the_prs_that_ask_for_my_review_open_whatever_happe
 
     assert review_thread_lookups(h) == []
     assert h.lines_with(" skip:") == []
+    assert h.lines_with("acme/quiet:") == ["acme/quiet: no PRs ask for your review"]
+    [search] = h.commands(lambda cmd: "repo:acme/revs is:pr is:open" in " ".join(cmd))
+    assert f"q=repo:acme/revs is:pr is:open user-review-requested:{ACCOUNT}" in search
+    assert (
+        "reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } } } }"
+        in " ".join(search)
+    )
     if dry:
         assert h.lines_with("would") == ["would open session review-revs in profile work"]
         assert h.all_launches() == []
@@ -4620,17 +4628,17 @@ def test_with_review_off_only_the_prs_that_ask_for_my_review_open_whatever_happe
 def test_on_azure_devops_with_review_off_only_an_asked_pr_of_a_person_in_this_repo_opens(h):
     me = reviewer(ME_SHOP, 0)
     asks_me = dict(reviewers=[me])
-    build_service = person("Build\\00000000-0000-0000-0000-000000000000", BUILD_BOT["displayName"])
     prs = [
         ado_review(1, **asks_me),
         ado_review(2, reviewers=[me, reviewer("rev-a@shop.example", -5)], committed=AGED_31_DAYS),
         ado_review(3, **asks_me, fork=True),
-        {**ado_review(4, **asks_me), "createdBy": build_service},
+        {**ado_review(4, **asks_me), "createdBy": BUILD_SERVICE},
         ado_review(5, **asks_me, draft=True),
         ado_review(6, **asks_me, creator="ci-bot"),
         ado_review(7),
         ado_review(8, reviewers=[reviewer(ME_SHOP, -5)]),
         ado_review(9, reviewers=[{**me, "hasDeclined": True}]),
+        ado_review(10, **asks_me, creator=ME_SHOP),
     ]
     h.add_shop(review_only=True, review_prs=prs)
     for_requests(h)
@@ -4661,9 +4669,55 @@ def test_with_review_off_an_asked_pr_opens_again_only_after_a_new_commit_or_a_ne
     assert sweep_after_the_last_session_ended(pushed(review_node(1, **ASKS_ME))) == (3, [PUSHED_HEAD])
 
 
-def without_review_requests(node):
-    del node["reviewRequests"]
-    return node
+@pytest.mark.parametrize(
+    ("closed_by", "launches"), [("gate", 2), ("dry_run", 1)], ids=["behind a closed gate", "in a dry run"]
+)
+def test_a_request_that_ended_is_forgotten_behind_a_closed_gate_but_not_in_a_dry_run(h, closed_by, launches):
+    h.add_repo("acme/revs", review_only=True, review_prs=[review_node(1, **ASKS_ME)])
+    for_requests(h)
+    h.add_repo("acme/all", profile="other", review_only=True, review_prs=[review_node(1, "acme/all")])
+    assert h.run() == 0, h.out
+    assert titles(h.adds()) == ["review-revs", "review-all"]
+
+    h.fake.sessions.clear()
+    h.fake.review_search["acme/revs"] = search_answer([review_node(1)])
+    h.fake.review_search["acme/all"] = search_answer([])
+    if closed_by == "gate":
+        h.gate = "./check.sh"
+        h.fake.gate_result = (1, "", "")
+    assert h.run(dry=closed_by == "dry_run") == 0, h.out
+    assert len(h.adds()) == 2
+    assert f"review:{pr_url('acme/all', 1)}" in h.snapshot()
+
+    h.gate = ""
+    h.fake.review_search["acme/revs"] = search_answer([review_node(1, **ASKS_ME)])
+    assert h.run() == 0, h.out
+    assert titles(h.adds()).count("review-revs") == launches
+
+
+@pytest.mark.parametrize("requested", [True, False], ids=["both switches on", "review_requested off"])
+def test_on_azure_devops_an_old_or_approved_pr_that_asks_for_me_opens_only_with_review_requested_on(h, requested):
+    me = reviewer(ME_SHOP.upper(), 0)
+    gone = {**reviewer("rev-a@shop.example", -5), "hasDeclined": True}
+    prs = [
+        ado_review(1, reviewers=[me], committed=AGED_31_DAYS),
+        ado_review(2),
+        ado_review(3, committed=AGED_31_DAYS),
+        ado_review(4, reviewers=[gone]),
+    ]
+    h.add_shop(review_only=True, review_prs=prs)
+    for_requests(h, review=True)
+    h.repos[-1].review_requested = requested
+
+    assert h.run() == 0, h.out
+
+    opened = (1, 2) if requested else (2,)
+    assert urls_in(h.fake.kickoffs[f"review-{SHOP_REPO}"]) == review_lines(opened, shop_url, SHOP_NAME)
+    assert h.lines_with(" skip:") == [
+        f"{shop_url(number)} skip: {why}"
+        for number, why in ((1, "older than 7 days"), (3, "older than 7 days"), (4, "waiting on the author"))
+        if number not in opened
+    ]
 
 
 def test_with_both_switches_on_an_asked_pr_is_due_until_its_head_had_a_session_and_the_others_behave_as_today(h):
@@ -4683,6 +4737,8 @@ def test_with_both_switches_on_an_asked_pr_is_due_until_its_head_had_a_session_a
         review_node(13, reviews=[(ACCOUNT, "COMMENTED", head_of(13))]),
         review_node(14, review_threads=[unanswered]),
     ]
+    unread = review_node(2, "acme/today")
+    without("reviewRequests")(unread)
     h.add_repo("acme/revs", review_only=True, review_prs=nodes)
     for_requests(h, review=True)
     h.add_repo(
@@ -4691,7 +4747,7 @@ def test_with_both_switches_on_an_asked_pr_is_due_until_its_head_had_a_session_a
         review_only=True,
         review_prs=[
             review_node(1, "acme/today", **ASKS_ME, committed=AGED_31_DAYS),
-            without_review_requests(review_node(2, "acme/today")),
+            unread,
         ],
     )
     h.repos[-1].review_requested = False
