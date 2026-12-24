@@ -4273,23 +4273,26 @@ def listed_urls(entry):
     return [found["url"] for found in entry["prs"]]
 
 
-def waiting_entry(url, author, *, opened=False):
+def waiting_entry(url, author, *, opened=False, asked=False):
     return {
         "url": url,
         "title": "Rename widget",
         "author": author,
         "committed_at": datetime.fromisoformat(HEAD_DATE),
         "opened": opened,
+        "asked": asked,
     }
 
 
 def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_it_reviews(h):
-    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+    nodes = [listable_node(1), listable_node(2, requested=[ACCOUNT])]
+    h.add_repo("acme/revs", review_only=True, review_prs=nodes)
     for_worklog(h, "Acme", review=True)
     author = {"id": "id-dev-x", **person("dev-x@shop.example")}
-    h.add_shop(review_only=True, review_prs=[{**ado_review(1), "createdBy": author}])
+    shop_prs = [ado_review(1), ado_review(2, reviewers=[reviewer(ME_SHOP, 0)])]
+    h.add_shop(review_only=True, review_prs=[{**found, "createdBy": author} for found in shop_prs])
     for_worklog(h, "Retail")
-    h.fake.az_iterations[1] = iterations_answer(HEAD_DATE)
+    h.fake.az_iterations[1] = h.fake.az_iterations[2] = iterations_answer(HEAD_DATE)
     h.add_repo("acme/unlisted", review_only=True, review_prs=[listable_node(1, "acme/unlisted")])
 
     h.run()
@@ -4299,13 +4302,19 @@ def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_i
             "repo": "acme/revs",
             "project": "Acme",
             "error": None,
-            "prs": [waiting_entry(pr_url("acme/revs", 1), "rev-a", opened=True)],
+            "prs": [
+                waiting_entry(pr_url("acme/revs", 1), "rev-a", opened=True),
+                waiting_entry(pr_url("acme/revs", 2), "rev-a", opened=True, asked=True),
+            ],
         },
         SHOP_NAME: {
             "repo": SHOP_NAME,
             "project": "Retail",
             "error": None,
-            "prs": [waiting_entry(shop_url(1), "dev-x@shop.example")],
+            "prs": [
+                waiting_entry(shop_url(1), "dev-x@shop.example"),
+                waiting_entry(shop_url(2), "dev-x@shop.example", asked=True),
+            ],
         },
     }
 

@@ -938,6 +938,64 @@ def test_list_waiting_lists_only_the_prs_that_wait_for_my_review(h, listed, left
     assert h.fake.unexpected == []
 
 
+TEAM = {"__typename": "Team"}
+ASKS_ME = dict(requested=(ACCOUNT,))
+ASKED_CASES = {
+    "AC1 who the request names": {
+        "me": (ASKS_ME, True),
+        "me under another casing": (dict(requested=(ACCOUNT.upper(),)), True),
+        "me after a team and another person": (dict(requested=(TEAM, "rev-b", ACCOUNT)), True),
+        "another person": (dict(requested=("rev-b",)), False),
+        "a team": (dict(requested=(TEAM,)), False),
+        "a reviewer that cannot be read": (dict(requested=(None,)), False),
+        "nobody": (dict(), False),
+    },
+    "AC2 whatever happened on it": {
+        "31 days old": (dict(**ASKS_ME, committed=harness.AGED_31_DAYS), True),
+        "approved": (dict(**ASKS_ME, decision="APPROVED"), True),
+        "approved by another without a decision": (
+            dict(**ASKS_ME, reviews=[("rev-b", "APPROVED", head_of(1))]),
+            True,
+        ),
+        "changes requested by another on this head": (
+            dict(**ASKS_ME, reviews=[("rev-b", "CHANGES_REQUESTED", head_of(1))]),
+            True,
+        ),
+        "my review on this head": (dict(**ASKS_ME, reviews=[(ACCOUNT, "COMMENTED", head_of(1))]), True),
+        "my approval on this head": (dict(**ASKS_ME, reviews=[(ACCOUNT, "APPROVED", head_of(1))]), True),
+        "my comment after the newest commit": (dict(**ASKS_ME, comments=[(ACCOUNT, harness.AFTER)]), True),
+        "more than 100 reviews": (dict(**ASKS_ME, more_reviews=True), True),
+        "draft": (dict(**ASKS_ME, draft=True), None),
+        "bot account": (dict(**ASKS_ME, author=harness.Bot("dependabot")), None),
+        "ignored login": (dict(**ASKS_ME, author="ci-bot"), None),
+        "31 days old, only a team asked": (dict(requested=(TEAM,), committed=harness.AGED_31_DAYS), None),
+    },
+}
+
+
+@pytest.mark.parametrize("cases", list(ASKED_CASES.values()), ids=list(ASKED_CASES))
+def test_list_waiting_marks_and_lists_the_prs_that_ask_for_my_review(h, cases):
+    nodes = [
+        {**waiting_node(1, title=name, **kwargs), "url": pr_url(WIDGETS, name)} for name, (kwargs, _) in cases.items()
+    ]
+
+    found, failures = list_waiting(h, nodes)
+
+    assert failures == []
+    assert {pr.title: getattr(pr, "asked", None) for pr in found} == {
+        name: asked for name, (_, asked) in cases.items() if asked is not None
+    }
+    [(cmd, _)] = h.fake.calls
+    assert (
+        "reviewRequests(first: 100) { nodes { requestedReviewer { __typename ... on User { login } } } }"
+        in " ".join(" ".join(cmd).split())
+    )
+
+
+def requests(*nodes):
+    return lambda node: node.update(reviewRequests={"nodes": list(nodes)})
+
+
 BAD_WAITING_NODES = {
     "no title": lambda node: node.pop("title"),
     "title not a string": lambda node: node.update(title=5),
@@ -948,6 +1006,14 @@ BAD_WAITING_NODES = {
     "no reviews": lambda node: node.pop("reviews"),
     "commit without a date": lambda node: node["commits"]["nodes"][0]["commit"].pop("committedDate"),
     "author login not a string": lambda node: node.update(author={"login": 5, "__typename": "User"}),
+    "no reviewRequests": lambda node: node.pop("reviewRequests"),
+    "reviewRequests null": lambda node: node.update(reviewRequests=None),
+    "review request nodes not a list": lambda node: node.update(reviewRequests={"nodes": {}}),
+    "request without a reviewer": requests({}),
+    "reviewer not an object": requests({"requestedReviewer": ACCOUNT}),
+    "reviewer without a type": requests({"requestedReviewer": {"login": ACCOUNT}}),
+    "requested user without a login": requests({"requestedReviewer": {"__typename": "User"}}),
+    "requested login not a string": requests({"requestedReviewer": {"__typename": "User", "login": 5}}),
 }
 
 

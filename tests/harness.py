@@ -193,6 +193,8 @@ def review_node(
     review_threads=(),
     more_threads=False,
     committed=HEAD_DATE,
+    requested=(),
+    more_reviews=False,
 ):
     return {
         "id": f"PR_{repo}#{number}",
@@ -210,11 +212,14 @@ def review_node(
             "nodes": [review_thread(*found) for found in review_threads],
         },
         "reviews": {
-            "pageInfo": {"hasPreviousPage": False},
+            "pageInfo": {"hasPreviousPage": more_reviews},
             "nodes": [
                 {"author": author_of(who), "state": state, "commit": None if oid is None else {"oid": oid}}
                 for who, state, oid in reviews
             ],
+        },
+        "reviewRequests": {
+            "nodes": [{"requestedReviewer": who if isinstance(who, dict) else author_of(who)} for who in requested]
         },
     }
 
