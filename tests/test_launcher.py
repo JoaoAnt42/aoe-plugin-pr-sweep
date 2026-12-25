@@ -649,22 +649,22 @@ def test_a_fork_pr_is_accepted_on_a_branch_without_an_upstream_that_contains_its
 
 @pytest.mark.parametrize("checked_out", [True, False], ids=["checked out", "not checked out"])
 @pytest.mark.parametrize(
-    ("head", "local", "tracks", "unreadable"),
+    ("head", "local", "tracks", "unreadable", "why"),
     [
-        (NEW, NEW, "origin", False),
-        (NEW, OLD, None, False),
-        (NEW, DIVERGED, None, False),
-        (MISSING, NEW, None, False),
-        (NEW, NEW, None, True),
+        (NEW, NEW, "origin", False, "does not track fork$"),
+        (NEW, OLD, None, False, "doesn't contain the PR's head"),
+        (NEW, DIVERGED, None, False, "doesn't contain the PR's head"),
+        (MISSING, NEW, None, False, "doesn't contain the PR's head"),
+        (NEW, NEW, None, True, "cannot read the upstream of feat/pr-1: fatal: bad config"),
     ],
     ids=["tracks another remote", "behind the head", "diverged", "head not in the checkout", "unreadable upstream"],
 )
-def test_a_fork_pr_is_refused_and_no_branch_moves(world, head, local, tracks, unreadable, checked_out):
+def test_a_fork_pr_is_refused_and_no_branch_moves(world, head, local, tracks, unreadable, why, checked_out):  # noqa: PLR0913, PLR0917
     pr = fork_pr(world, head, local, checked_out=checked_out)
     if tracks:
         world.tracking["branch.feat/pr-1.remote"] = tracks
     world.upstream_unreadable = unreadable
-    with pytest.raises(Failed):
+    with pytest.raises(Failed, match=why):
         launcher.ensure_worktree(world.repo(), pr)
     assert world.git_verbs("update-ref") == []
     assert world.git_verbs("worktree", "add") == []

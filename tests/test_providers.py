@@ -55,3 +55,8 @@ def test_stale_skip_lets_a_bad_date_fail():
 
     with pytest.raises(Failed, match="no timezone"):
         providers.stale_skip(WINDOW, CUTOFF, read)
+
+
+def test_summary_keeps_a_text_of_exactly_the_width_and_cuts_a_longer_one_to_it():
+    assert providers.summary("x" * 10, 10) == "x" * 10
+    assert providers.summary("x" * 11, 10) == "x" * 7 + "..."
