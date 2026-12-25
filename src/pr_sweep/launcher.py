@@ -147,10 +147,16 @@ def _fork_remote(repo: Repo, pr: Pr) -> str:
     return _remote_naming(repo, pr.head_repo)
 
 
-def _check_tracks(repo: Repo, branch: str, remote: str) -> None:
-    tracked = _git(repo, "config", "--get", f"branch.{branch}.remote")
-    if tracked.stdout.strip() != remote:
-        raise Failed(f"local {branch} does not track {remote}")
+def _check_tracks(repo: Repo, pr: Pr, remote: str) -> None:
+    tracked = _git(repo, "config", "--get", f"branch.{pr.branch}.remote")
+    if tracked.returncode == 1:
+        if _git(repo, "merge-base", "--is-ancestor", pr.sha, f"refs/heads/{pr.branch}").returncode:
+            why = "it has no upstream and doesn't contain the PR's head"
+            raise Failed(f"local {pr.branch} does not track {remote}: {why}")
+    elif tracked.returncode:
+        raise Failed(f"cannot read the upstream of {pr.branch}: {reason(tracked)}")
+    elif tracked.stdout.strip() != remote:
+        raise Failed(f"local {pr.branch} does not track {remote}")
 
 
 def worktree_for(repo: Repo, pr: Pr) -> Path | None:
@@ -163,7 +169,7 @@ def worktree_for(repo: Repo, pr: Pr) -> Path | None:
             where = line.removeprefix("worktree ")
         elif line == f"branch refs/heads/{pr.branch}" and where:
             if pr.head_repo is not None:
-                _check_tracks(repo, pr.branch, _fork_remote(repo, pr))
+                _check_tracks(repo, pr, _fork_remote(repo, pr))
             return Path(where)
     return None
 
@@ -212,7 +218,7 @@ def ensure_worktree(repo: Repo, pr: Pr) -> Path:
     start = [str(target), pr.branch]
     if not local.returncode:
         if pr.head_repo:
-            _check_tracks(repo, pr.branch, remote)
+            _check_tracks(repo, pr, remote)
         _fast_forward(repo, remote, pr.branch, local.stdout.strip())
     elif pr.head_repo:
         start = ["-b", pr.branch, str(target), f"{remote}/{pr.branch}"]

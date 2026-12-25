@@ -7,7 +7,7 @@ from pr_sweep.models import Item, Note, Pr, Review, Thread
 from pr_sweep.providers import is_bot
 
 BAD_CHECKS = ("FAILURE", "ERROR")
-URL_PREFIXES = ("review:", "review-wait:", "review-held:")
+URL_PREFIXES = ("review:", "review-wait:", "review-held:", "undelivered:")
 
 
 def _fresh_notes(pr: Pr, account: str, ignore_logins: list[str]) -> list[Note]:
@@ -87,6 +87,14 @@ def route(  # noqa: PLR0913, PLR0917
         return "receive", new
     waiting = _waiting_for(pr, commenters, was_ready=was_ready)
     return ("wait", waiting) if waiting else ("ready", None)
+
+
+def ci_spent(pr: Pr, sent_ids: list[str], ci_rounds: int) -> bool:
+    if pr.rollup not in BAD_CHECKS:
+        return False
+    rounds = [sent for sent in sent_ids if sent.startswith("ci:")]
+    head = "ci:" + pr.sha
+    return (rounds.index(head) if head in rounds else len(rounds)) >= ci_rounds
 
 
 def review_due(review: Review, state: dict[str, list[str]]) -> bool:
