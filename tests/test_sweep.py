@@ -415,10 +415,9 @@ def test_failed_launch_keeps_state_and_next_run_retries(h, mode):
     else:
         h.fake.add_rc = 1
     h.write_state({url: ["t-old"]})
-    before = h.state_text()
     assert h.run() == 1
     assert "boom-reason" in h.out
-    assert h.state_text() == before
+    assert h.snapshot()[url] == ["t-old"]
     h.fake.send_rc = h.fake.add_rc = 0
     assert h.run() == 0, h.out
     assert len(h.launches()) == 2
@@ -1504,7 +1503,8 @@ def test_a_kickoffs_folder_that_is_a_file_fails_only_the_pr_that_needs_a_new_ses
     assert [send[4] for send in h.sends()] == ["s-two"]
     assert [send[4] for send in h.inbox_sends()] == ["s-ready"]
     assert url(3) + " " in h.inbox_sends()[0][-1]
-    assert h.snapshot() == {url(2): ["c-2"], READY_KEY: [url(3)]}
+    state = {key: ids for key, ids in h.snapshot().items() if key != f"undelivered:{gadgets}"}
+    assert state == {url(2): ["c-2"], READY_KEY: [url(3)]}
 
 
 def test_a_kickoffs_folder_that_is_a_file_fails_an_inbox_message_that_needs_a_new_session(h):
@@ -1543,6 +1543,9 @@ def prune_setup(h):
         url(gadgets, 4): ["gone-too"],
         url("acme/widgets-extra", 1): ["other"],
         url(broken, 3): ["kept"],
+        f"undelivered:{url(WIDGETS, 2)}": ["told"],
+        f"undelivered:{url(WIDGETS, 9)}": ["told-gone"],
+        f"undelivered:{url(broken, 3)}": ["told-kept"],
         READY_KEY: [url(WIDGETS, 1)],
     }
     h.add_repo(prs=[ready_pr(1), ready_pr(2, draft=True)])
@@ -1550,7 +1553,8 @@ def prune_setup(h):
     h.add_repo(broken, account="acct-three", prs=[ready_pr(3, broken)])
     h.fake.search[broken] = {"errors": [{"message": "rate limited"}]}
     h.write_state(before)
-    pruned = {key: ids for key, ids in before.items() if key not in (url(WIDGETS, 9), url(gadgets, 4))}
+    closed = (url(WIDGETS, 9), url(gadgets, 4), f"undelivered:{url(WIDGETS, 9)}")
+    pruned = {key: ids for key, ids in before.items() if key not in closed}
     return before, pruned
 
 
@@ -2071,7 +2075,7 @@ def test_a_failed_fetch_a_diverged_branch_or_a_failed_worktree_add_fails_only_th
     assert h.sends() == []
     assert h.snapshot()[good] == ["t2"]
     assert bad not in h.snapshot()
-    assert bad not in h.inbox()
+    assert bad not in " ".join(block_after(h.inbox(), HANDLED))
 
 
 def test_a_fork_pr_is_fetched_from_the_remote_naming_its_head_repo_and_its_worktree_is_built_from_it(h):
@@ -2159,7 +2163,7 @@ def test_a_fork_pr_whose_head_repo_matches_no_remote_fails_only_that_pr(h):
     assert [cmd for cmd in h.git_commands("fetch") if "feat/pr-1" in " ".join(cmd)] == []
     assert h.snapshot()[good] == ["t2"]
     assert bad not in h.snapshot()
-    assert bad not in h.inbox()
+    assert bad not in " ".join(block_after(h.inbox(), HANDLED))
 
 
 @pytest.mark.parametrize(
@@ -2200,7 +2204,7 @@ def test_a_missing_origin_ref_a_failed_update_ref_or_a_failed_worktree_list_fail
     assert h.sends() == []
     assert h.snapshot()[good] == [f"t{good.rsplit('/', 1)[1]}"]
     assert bad not in h.snapshot()
-    assert bad not in h.inbox()
+    assert bad not in " ".join(block_after(h.inbox(), HANDLED))
 
 
 PATH_CASES = [
@@ -3532,14 +3536,24 @@ def test_the_tests_and_sources_name_no_real_org_repo_or_person():
     assert found == []
 
 
-@pytest.mark.parametrize("tracks", [None, "origin", "fork"])
-def test_a_fork_pr_from_the_branch_of_the_main_checkout_uses_it_only_when_it_tracks_the_fork(h, tracks):
-    path = h.add_repo(prs=[pr_node(1, fork="me/widgets", branch="master", threads=[("t1", False)])])
+@pytest.mark.parametrize(
+    ("tracks", "contains_head", "used"),
+    [(None, False, False), (None, True, True), ("origin", True, False), ("fork", False, True)],
+    ids=["no upstream, without the head", "no upstream, with the head", "tracks origin", "tracks the fork"],
+)
+def test_a_fork_pr_from_the_branch_of_the_main_checkout_uses_it_when_it_tracks_the_fork_or_only_lacks_an_upstream(
+    h, tracks, contains_head, used
+):
+    node = pr_node(1, fork="me/widgets", branch="master", threads=[("t1", False)])
+    if contains_head:
+        node["headRefOid"] = "1" * 40
+        h.fake.branch_state["master"] = "equal"
+    path = h.add_repo(prs=[node])
     h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
     if tracks:
         h.fake.branch_remotes["master"] = tracks
     url = pr_url(WIDGETS, 1)
-    if tracks == "fork":
+    if used:
         assert h.run() == 0, h.out
         assert placed(h.adds()) == [(str(path), "pr-widgets-1", "work")]
         assert h.snapshot()[url] == ["t1"]
@@ -3688,7 +3702,7 @@ def test_a_kickoff_file_that_cannot_be_written_before_the_add_leaves_the_profile
     assert len(h.failure_lines(pr_url(WIDGETS, 1))) == 1, h.out
     assert titles(h.adds()) == ["pr-widgets-2"]
     assert h.lines_with("defer") == []
-    assert set(h.snapshot()) == {pr_url(WIDGETS, 2)}
+    assert set(h.snapshot()) - {f"undelivered:{pr_url(WIDGETS, 1)}"} == {pr_url(WIDGETS, 2)}
 
 
 def test_a_pr_with_a_live_session_still_gets_its_feedback_while_its_profile_is_busy(h):
@@ -3785,7 +3799,7 @@ def test_a_busy_check_that_fails_opens_nothing_and_fails_only_that_pr_or_repo(h,
     assert h.lines_with(reached)
     assert h.lines_with("aoe-boom") == [failed]
     assert titles(h.adds()) == [fine]
-    assert set(h.snapshot()) == {kept}
+    assert set(h.snapshot()) - {f"undelivered:{pr_url(WIDGETS, 1)}"} == {kept}
 
 
 def test_a_message_that_starts_with_a_dash_is_passed_after_a_double_dash(h):
@@ -4262,6 +4276,8 @@ def to_review(h):
     data = json.loads(path.read_text())
     assert set(data) == {"repos"}
     for entry in data["repos"]:
+        if "mine" in entry:
+            entry["mine"].sort(key=lambda found: found["url"])
         for found in entry["prs"]:
             found["committed_at"] = datetime.fromisoformat(found["committed_at"])
         entry["prs"].sort(key=lambda found: found["url"])
@@ -4303,6 +4319,7 @@ def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_i
             "repo": "acme/revs",
             "project": "Acme",
             "error": None,
+            "mine": [],
             "prs": [
                 waiting_entry(pr_url("acme/revs", 1), "rev-a", opened=True),
                 waiting_entry(pr_url("acme/revs", 2), "rev-a", opened=True, asked=True),
@@ -4312,6 +4329,7 @@ def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_i
             "repo": SHOP_NAME,
             "project": "Retail",
             "error": None,
+            "mine": [],
             "prs": [
                 waiting_entry(shop_url(1), "dev-x@shop.example"),
                 waiting_entry(shop_url(2), "dev-x@shop.example", asked=True),
@@ -4475,6 +4493,7 @@ def test_a_rejected_repo_item_is_written_with_its_problem_only_when_it_has_workl
         "repo": "acme/gone",
         "project": "Gadgets",
         "error": f"no git checkout at {gone}",
+        "mine": [],
         "prs": [],
     }
 
@@ -4808,3 +4827,239 @@ def test_review_requested_on_a_gitlab_repo_is_reported_as_unsupported_and_treate
     else:
         assert h.all_launches() == []
         assert h.fake.glab_calls == []
+
+
+def feedback_pr(comments):
+    return pr_node(7, fork="me/widgets", branch="master", threads=[("t7", False)], comments=comments)
+
+
+def told_lines(h):
+    return block_after(h.inbox_sends()[-1][-1], NEEDS)
+
+
+@pytest.mark.parametrize("how", ["launch", "send", "refused"])
+def test_a_failed_delivery_is_told_to_the_inbox_once_per_new_item_and_delivered_by_a_later_run(h, how):
+    first = ("c7", "rev-a", "please rename the widget", AFTER)
+    path = h.add_repo(prs=[feedback_pr([first])])
+    h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
+    h.fake.branch_remotes["master"] = "fork"
+    with_inbox(h, "s-co")
+    url, told = pr_url(WIDGETS, 7), f"undelivered:{pr_url(WIDGETS, 7)}"
+    if how == "launch":
+        h.fake.add_rc, why = 1, "launch failed: boom-reason"
+    elif how == "send":
+        h.fake.sessions["work"] = [session("s-seven", "pr-widgets-7", path=path)]
+        h.fake.send_rc, h.fake.fail_ids, why = 1, {"s-seven"}, "send failed: boom-reason"
+    else:
+        h.fake.branch_remotes["master"], why = "origin", "local master does not track fork"
+
+    assert h.run() == 1, h.out
+    assert h.inbox_deliveries() == 1, h.out
+    [line] = told_lines(h)
+    for part in (url, "comment by rev-a", "unresolved review thread by rev-a", why):
+        assert part in line
+    assert "please rename" not in h.inbox()
+    assert url not in h.snapshot()
+    assert sorted(h.snapshot()[told]) == ["c7", "t7"]
+
+    assert h.run() == 1, h.out
+    assert h.inbox_deliveries() == 1
+
+    h.fake.search[WIDGETS] = search_answer([feedback_pr([first, ("c8", "rev-b", "one more thing", AFTER)])])
+    assert h.run() == 1, h.out
+    assert h.inbox_deliveries() == 2
+    [line] = told_lines(h)
+    assert url in line and "comment by rev-b" in line and why in line
+    assert url not in h.snapshot()
+
+    h.fake.add_rc = h.fake.send_rc = 0
+    h.fake.branch_remotes["master"] = "fork"
+    assert h.run() == 0, h.out
+    assert sorted(h.snapshot()[url]) == ["c7", "c8", "t7"]
+    assert told_lines(h) is None
+
+
+def test_delivered_feedback_is_not_reported_as_undelivered_when_saving_the_state_fails_right_after(h):
+    h.add_repo(prs=[asks(1)])
+    for_worklog(h, "Acme")
+    with_inbox(h, "s-co")
+    replace, failed = os.replace, []
+
+    def fail_the_first_state_save(source, target, **kwargs):
+        if Path(target) == h.state and not failed:
+            failed.append(target)
+            raise OSError("disk full")
+        return replace(source, target, **kwargs)
+
+    with mock.patch("os.replace", fail_the_first_state_save):
+        assert h.run() == 1, h.out
+
+    assert failed
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert block_after(h.inbox(), NEEDS) is None
+    assert own_prs(h) == {WIDGETS: []}
+
+
+@pytest.mark.parametrize("how", ["dry run", "closed gate"])
+def test_a_dry_run_tells_the_inbox_nothing_about_a_failed_delivery_and_records_nothing(h, how):
+    path = h.add_repo(prs=[pr_node(1, fork="me/widgets", branch="master", threads=[("t1", False)])])
+    h.fake.extra_remotes[str(path)] = {"fork": "git@github.com:me/widgets.git"}
+    h.fake.branch_remotes["master"] = "origin"
+    with_inbox(h, "s-co")
+    if how == "closed gate":
+        h.gate = "./check.sh"
+        h.fake.gate_result = (1, "", "")
+
+    assert h.run(dry=how == "dry run") == 1, h.out
+
+    assert h.inbox_deliveries() == 0
+    assert h.lines_with("(pr-sweep)") == []
+    assert not h.state.exists()
+
+
+def own_prs(h):
+    return {name: entry.get("mine") for name, entry in to_review(h).items()}
+
+
+def own_pr(url, reason):
+    return {"url": url, "title": "Rename widget", "reason": reason}
+
+
+def test_the_worklog_file_lists_my_prs_whose_delivery_failed_or_was_deferred_with_the_reason(h):
+    h.extra["launch_cap"] = 2
+    h.add_repo(prs=[comment_on(1), comment_on(2)])
+    for_worklog(h, "Acme")
+    h.add_repo("acme/gadgets", profile="other", prs=[asks(1, "acme/gadgets")])
+    for_worklog(h, "Gadgets")
+    h.add_repo("acme/tools", profile="third", prs=[asks(1, "acme/tools")])
+    for_worklog(h, "Tooling")
+    h.fake.add_rc, h.fake.fail_titles = 1, {"pr-gadgets-1"}
+
+    assert h.run() == 1, h.out
+
+    behind = "feedback not delivered: waits behind pr-widgets-1 in profile work"
+    assert own_prs(h) == {
+        WIDGETS: [own_pr(pr_url(WIDGETS, 2), behind)],
+        "acme/gadgets": [own_pr(pr_url("acme/gadgets", 1), "feedback not delivered: launch failed: boom-reason")],
+        "acme/tools": [own_pr(pr_url("acme/tools", 1), "feedback not delivered: launch cap")],
+    }
+
+
+def ci_sent(*heads):
+    return ["ci:" + head for head in heads]
+
+
+SPENT_ROUNDS = ci_sent("a1" * 20, "a2" * 20, "a3" * 20)
+
+
+def test_red_ci_past_the_limit_stays_listed_while_that_head_is_red_and_red_ci_a_session_got_is_not(h):
+    red = [pr_node(number, rollup="FAILURE") for number in (41, 42, 43)]
+    h.add_repo(prs=red)
+    for_worklog(h, "Acme")
+    h.fake.sessions["work"] = [pr_session(h, "s-42", 42)]
+    with_inbox(h, "s-co")
+    url = lambda number: pr_url(WIDGETS, number)
+    h.write_state(
+        {
+            url(41): SPENT_ROUNDS,
+            url(42): ci_sent("b1" * 20, "b2" * 20),
+            url(43): ci_sent("d1" * 20, "d2" * 20, head_of(43)),
+        }
+    )
+    listed = {WIDGETS: [own_pr(url(41), "red CI after 3 rounds")]}
+
+    assert h.run() == 0, h.out
+    assert own_prs(h) == listed
+    assert "ci:" + head_of(41) in h.snapshot()[url(41)]
+
+    assert h.run() == 0, h.out
+    assert own_prs(h) == listed
+
+    h.fake.search[WIDGETS] = search_answer([pr_node(41, rollup="SUCCESS"), *red[1:]])
+    assert h.run() == 0, h.out
+    assert own_prs(h) == {WIDGETS: []}
+
+
+def test_a_pr_with_nothing_left_to_send_is_not_listed(h):
+    h.add_repo(prs=[asks(1), asks(2), ready_pr(3)])
+    for_worklog(h, "Acme")
+    h.fake.sessions["work"] = [pr_session(h, "s-1", 1)]
+    h.write_state({pr_url(WIDGETS, 2): ["t2"]})
+
+    assert h.run() == 0, h.out
+
+    assert [send[4] for send in h.sends()] == ["s-1"]
+    assert own_prs(h) == {WIDGETS: []}
+
+
+@pytest.mark.parametrize(
+    ("send_rc", "why"),
+    [(0, "red CI after 3 rounds"), (1, "feedback not delivered: send failed: boom-reason")],
+    ids=["comment sent", "comment not delivered"],
+)
+def test_red_ci_past_the_limit_is_the_reason_only_when_the_new_comment_was_delivered(h, send_rc, why):
+    node = pr_node(41, rollup="FAILURE", comments=[("c41", "rev-a", "a question", AFTER)])
+    h.add_repo(prs=[node])
+    for_worklog(h, "Acme")
+    h.fake.sessions["work"] = [pr_session(h, "s-41", 41)]
+    with_inbox(h, "s-co")
+    h.fake.send_rc, h.fake.fail_ids = send_rc, {"s-41"}
+    url = pr_url(WIDGETS, 41)
+    h.write_state({url: SPENT_ROUNDS})
+
+    assert h.run() == send_rc, h.out
+
+    assert len(h.sends()) == 1
+    assert own_prs(h) == {WIDGETS: [own_pr(url, why)]}
+
+
+@pytest.mark.parametrize(
+    ("how", "why"), [("dry run", "dry run"), ("closed gate", "gate closed")], ids=["dry run", "closed gate"]
+)
+def test_a_pr_a_dry_run_or_a_closed_gate_kept_from_being_sent_is_listed_with_that_reason(h, how, why):
+    h.add_repo(prs=[asks(1), asks(2), pr_node(41, rollup="FAILURE")])
+    for_worklog(h, "Acme")
+    url = lambda number: pr_url(WIDGETS, number)
+    h.write_state({url(2): ["t2"], url(41): SPENT_ROUNDS})
+    if how == "closed gate":
+        h.gate = "./check.sh"
+        h.fake.gate_result = (1, "", "")
+
+    assert h.run(dry=how == "dry run") == 0, h.out
+
+    assert own_prs(h) == {
+        WIDGETS: [
+            own_pr(url(1), f"feedback not delivered: {why}"),
+            own_pr(url(41), "red CI after 3 rounds"),
+        ]
+    }
+
+
+UNREAD_MINE = "could not read my pull requests"
+
+
+@pytest.mark.parametrize("how", ["failed listing", "one PR failing", "unreadable state"])
+def test_the_worklog_file_says_when_my_own_prs_could_not_be_read(h, how):
+    unreadable = ready_pr(2)
+    del unreadable["title"]
+    h.add_repo(prs=[ready_pr(1), unreadable] if how == "one PR failing" else [ready_pr(1)])
+    for_worklog(h, "Acme")
+    h.add_repo("acme/gadgets", profile="other", prs=[])
+    for_worklog(h, "Gadgets")
+    h.add_repo("acme/revs", review_only=True, review_prs=[listable_node(1)])
+    for_worklog(h, "Acme")
+    if how == "failed listing":
+        h.fake.search[WIDGETS] = {"errors": [{"message": "rate limited"}]}
+    if how == "unreadable state":
+        h.write_state("{not json")
+
+    assert h.run() == 1, h.out
+
+    found = to_review(h)
+    assert {name: entry["error"] for name, entry in found.items()} == {
+        WIDGETS: UNREAD_MINE,
+        "acme/gadgets": UNREAD_MINE if how == "unreadable state" else None,
+        "acme/revs": None,
+    }
+    assert listed_urls(found["acme/revs"]) == [pr_url("acme/revs", 1)]
+    assert found["acme/revs"]["mine"] == found["acme/gadgets"]["mine"] == []
