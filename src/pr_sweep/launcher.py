@@ -150,7 +150,10 @@ def _fork_remote(repo: Repo, pr: Pr) -> str:
 def _check_tracks(repo: Repo, pr: Pr, remote: str) -> None:
     tracked = _git(repo, "config", "--get", f"branch.{pr.branch}.remote")
     if tracked.returncode == 1:
-        if _git(repo, "merge-base", "--is-ancestor", pr.sha, f"refs/heads/{pr.branch}").returncode:
+        contains = _git(repo, "merge-base", "--is-ancestor", pr.sha, f"refs/heads/{pr.branch}")
+        if contains.returncode not in (0, 1, 128):
+            raise Failed(f"cannot compare {pr.branch} with the PR's head: {reason(contains)}")
+        if contains.returncode:
             why = "it has no upstream and doesn't contain the PR's head"
             raise Failed(f"local {pr.branch} does not track {remote}: {why}")
     elif tracked.returncode:

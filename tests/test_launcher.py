@@ -607,6 +607,7 @@ def test_a_fork_pr_reuses_a_worktree_of_a_branch_without_its_head_only_when_the_
     world, tracks, reused
 ):
     world.remotes["fork"] = "git@github.com:me/widgets.git"
+    world.local["main"] = OLD
     if tracks:
         world.tracking["branch.main.remote"] = tracks
     pr = world.pr(branch="main", head_repo="me/widgets")
@@ -667,6 +668,18 @@ def test_a_fork_pr_is_refused_and_no_branch_moves(world, head, local, tracks, un
         launcher.ensure_worktree(world.repo(), pr)
     assert world.git_verbs("update-ref") == []
     assert world.git_verbs("worktree", "add") == []
+
+
+def test_a_head_comparison_that_times_out_is_refused_with_that_reason(world, monkeypatch):
+    pr = fork_pr(world, NEW, NEW, checked_out=True)
+    answer = world.run
+
+    def timed_out(cmd, env=None, timeout=60):
+        return done(124, "", "timed out") if "merge-base" in cmd else answer(cmd, env=env, timeout=timeout)
+
+    monkeypatch.setattr(launcher, "run", timed_out)
+    with pytest.raises(Failed, match="cannot compare feat/pr-1 with the PR's head: timed out"):
+        launcher.worktree_for(world.repo(), pr)
 
 
 def shown(status):

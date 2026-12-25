@@ -106,13 +106,13 @@ Each run writes the list to `to-review.json` in the [state directory](#state), i
 
 The same file lists your own PRs whose feedback reached no session, under `mine` for each repository with `worklog_project` set. Each one has a `url`, a `title` and a one-line `reason`:
 
-- `feedback not delivered: <error>`: a git, `aoe add` or `aoe send` step failed.
+- `feedback not delivered: <error>`: a git, `aoe add` or `aoe send` step failed. A long error is cut at 200 characters here and in the inbox. The home pane has all of it.
 - `feedback not delivered: waits behind <title> in profile <p>`: the profile is busy.
 - `feedback not delivered: launch cap`: the run already opened `launch_cap` sessions.
 - `feedback not delivered: dry run` or `gate closed`: the run would have sent it.
 - `red CI after <n> rounds`: the CI is past `ci_rounds`. The PR stays listed while that head is red, also after the inbox was told. A red CI that a session got isn't listed.
 
-A PR with nothing new to send isn't listed, unless its red CI is past the limit. When new comments reach the session but the red CI is held back, the reason is the red CI. No text of a comment, review or thread is written. When your own PRs can't be read (the listing fails, one PR fails or `state.json` is unreadable), the repository's `error` includes `could not read my pull requests`.
+A PR with nothing new to send isn't listed, unless its red CI is past the limit. When new comments reach the session but the red CI is held back, the reason is the red CI. No text of a comment, review or thread is written. On GitLab, your own merge requests are listed, but the repository also gets the error `listing is not supported on gitlab`, because other people's aren't. When your own PRs can't be read (the listing fails, one PR fails or `state.json` is unreadable), the repository's `error` includes `could not read my pull requests`.
 
 ### Review sessions for PRs that ask for you
 

@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 import re
@@ -87,6 +88,10 @@ BANNED = ("cwam" + "group", "Enterprise" + "SolutionsVdA", "otter" + "ly", "/mem
 @pytest.fixture
 def h(tmp_path):
     return Harness(tmp_path)
+
+
+def sent_state(h):
+    return {key: ids for key, ids in h.snapshot().items() if not key.startswith("undelivered:")}
 
 
 def titles(launches):
@@ -417,7 +422,7 @@ def test_failed_launch_keeps_state_and_next_run_retries(h, mode):
     h.write_state({url: ["t-old"]})
     assert h.run() == 1
     assert "boom-reason" in h.out
-    assert h.snapshot()[url] == ["t-old"]
+    assert sent_state(h) == {url: ["t-old"]}
     h.fake.send_rc = h.fake.add_rc = 0
     assert h.run() == 0, h.out
     assert len(h.launches()) == 2
@@ -1503,8 +1508,7 @@ def test_a_kickoffs_folder_that_is_a_file_fails_only_the_pr_that_needs_a_new_ses
     assert [send[4] for send in h.sends()] == ["s-two"]
     assert [send[4] for send in h.inbox_sends()] == ["s-ready"]
     assert url(3) + " " in h.inbox_sends()[0][-1]
-    state = {key: ids for key, ids in h.snapshot().items() if key != f"undelivered:{gadgets}"}
-    assert state == {url(2): ["c-2"], READY_KEY: [url(3)]}
+    assert sent_state(h) == {url(2): ["c-2"], READY_KEY: [url(3)]}
 
 
 def test_a_kickoffs_folder_that_is_a_file_fails_an_inbox_message_that_needs_a_new_session(h):
@@ -3702,7 +3706,7 @@ def test_a_kickoff_file_that_cannot_be_written_before_the_add_leaves_the_profile
     assert len(h.failure_lines(pr_url(WIDGETS, 1))) == 1, h.out
     assert titles(h.adds()) == ["pr-widgets-2"]
     assert h.lines_with("defer") == []
-    assert set(h.snapshot()) - {f"undelivered:{pr_url(WIDGETS, 1)}"} == {pr_url(WIDGETS, 2)}
+    assert set(sent_state(h)) == {pr_url(WIDGETS, 2)}
 
 
 def test_a_pr_with_a_live_session_still_gets_its_feedback_while_its_profile_is_busy(h):
@@ -3799,7 +3803,7 @@ def test_a_busy_check_that_fails_opens_nothing_and_fails_only_that_pr_or_repo(h,
     assert h.lines_with(reached)
     assert h.lines_with("aoe-boom") == [failed]
     assert titles(h.adds()) == [fine]
-    assert set(h.snapshot()) - {f"undelivered:{pr_url(WIDGETS, 1)}"} == {kept}
+    assert set(sent_state(h)) == {kept}
 
 
 def test_a_message_that_starts_with_a_dash_is_passed_after_a_double_dash(h):
@@ -4276,8 +4280,7 @@ def to_review(h):
     data = json.loads(path.read_text())
     assert set(data) == {"repos"}
     for entry in data["repos"]:
-        if "mine" in entry:
-            entry["mine"].sort(key=lambda found: found["url"])
+        entry["mine"].sort(key=lambda found: found["url"])
         for found in entry["prs"]:
             found["committed_at"] = datetime.fromisoformat(found["committed_at"])
         entry["prs"].sort(key=lambda found: found["url"])
@@ -5017,7 +5020,7 @@ def test_red_ci_past_the_limit_is_the_reason_only_when_the_new_comment_was_deliv
     ("how", "why"), [("dry run", "dry run"), ("closed gate", "gate closed")], ids=["dry run", "closed gate"]
 )
 def test_a_pr_a_dry_run_or_a_closed_gate_kept_from_being_sent_is_listed_with_that_reason(h, how, why):
-    h.add_repo(prs=[asks(1), asks(2), pr_node(41, rollup="FAILURE")])
+    h.add_repo(prs=[asks(1), asks(2), asks(3), pr_node(41, rollup="FAILURE")])
     for_worklog(h, "Acme")
     url = lambda number: pr_url(WIDGETS, number)
     h.write_state({url(2): ["t2"], url(41): SPENT_ROUNDS})
@@ -5030,9 +5033,37 @@ def test_a_pr_a_dry_run_or_a_closed_gate_kept_from_being_sent_is_listed_with_tha
     assert own_prs(h) == {
         WIDGETS: [
             own_pr(url(1), f"feedback not delivered: {why}"),
+            own_pr(url(3), f"feedback not delivered: {why}"),
             own_pr(url(41), "red CI after 3 rounds"),
         ]
     }
+
+
+def test_a_long_multi_line_error_and_title_are_cut_to_one_short_line_in_the_inbox_and_the_worklog_file(h):
+    node = asks(1)
+    node["title"] = "Rename\n  widget"
+    h.add_repo(prs=[node])
+    for_worklog(h, "Acme")
+    h.fake.sessions["work"] = [pr_session(h, "s-1", 1)]
+    with_inbox(h, "s-co")
+    h.fake.send_rc, h.fake.fail_ids = 1, {"s-1"}
+    h.fake.fail_text = "hook output\n" * 50
+    assert h.run() == 1, h.out
+    [found] = own_prs(h)[WIDGETS]
+    why = ("send failed: " + "hook output " * 50)[:197] + "..."
+    assert found == own_pr(pr_url(WIDGETS, 1), f"feedback not delivered: {why}")
+    assert told_lines(h) == [f"- {pr_url(WIDGETS, 1)}: not delivered: unresolved review thread by rev-a: {why}"]
+
+
+def test_a_pr_deferred_under_one_profile_and_sent_under_another_is_not_listed(h):
+    h.add_repo(prs=[asks(1)])
+    for_worklog(h, "Acme")
+    h.repos.append(copy.deepcopy(h.repos[0]))
+    h.repos[1].profile, h.repos[1].worklog_project = "other", ""
+    h.fake.sessions["work"] = [session("s-busy", "pr-widgets-99")]
+    assert h.run() == 0, h.out
+    assert h.snapshot()[pr_url(WIDGETS, 1)] == ["t1"]
+    assert own_prs(h) == {WIDGETS: []}
 
 
 UNREAD_MINE = "could not read my pull requests"

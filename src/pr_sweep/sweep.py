@@ -33,6 +33,7 @@ GATE_UNRUNNABLE = (124, 126, 127)
 REVIEW_HEADER = "Run these reviews one at a time. Finish each one before you start the next."
 WORKLOG_FILE = "to-review.json"
 WORKLOG_MAX_AGE_DAYS = 30
+UNDELIVERED_WIDTH = 200
 UNREAD_MINE = "could not read my pull requests"
 
 
@@ -61,7 +62,7 @@ class Context:
     users: dict[tuple[str, str, str], str | Failed] = field(default_factory=dict)
     ready: dict[str, list[tuple[Pr, Repo]]] = field(default_factory=dict)
     needs: dict[str, list[tuple[str, list[str], str]]] = field(default_factory=dict)
-    mine: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    mine: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     unread_mine: set[str] = field(default_factory=set)
     checked: set[str] = field(default_factory=set)
     partial: set[str] = field(default_factory=set)
@@ -362,7 +363,7 @@ def send_feedback(ctx: Context, pr: Pr, repo: Repo, sent: list[str], new: list[I
         confirmed = launcher.deliver(pr_target(repo, pr, where), text, ctx.launch, session)
     except Failed as error:
         ctx.fail(f"{pr.url} {error}")
-        why = one_line(str(error))
+        why = summary(str(error), UNDELIVERED_WIDTH)
         tell_undelivered(ctx, pr, profile, new, why)
         return why
     try:
@@ -399,15 +400,16 @@ def route_pr(ctx: Context, pr: Pr, repo: Repo, sent: list[str]) -> str | None:
 
 def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
     rounds = ctx.cfg.ci_rounds
+    mine = ctx.mine.setdefault(url_prefix(repo), {})
     sent = ctx.state.get(pr.url, [])
     if undelivered := route_pr(ctx, pr, repo, sent):
         why = f"feedback not delivered: {undelivered}"
     elif ci_spent(pr, sent, rounds):
         why = f"red CI after {rounds} rounds"
     else:
+        mine.pop(pr.url, None)
         return
-    found = {"url": pr.url, "title": one_line(pr.title), "reason": why}
-    ctx.mine.setdefault(url_prefix(repo), []).append(found)
+    mine[pr.url] = {"url": pr.url, "title": one_line(pr.title), "reason": why}
 
 
 def stalled_key(profile: str, session_id: str) -> str:
@@ -587,7 +589,7 @@ def worklog_entry(ctx: Context, repo: Repo, cutoff: datetime, opened: set[str]) 
     key = url_prefix(repo)
     if key in ctx.unread_mine:
         error_text = "; ".join(filter(None, (error_text, UNREAD_MINE)))
-    mine = ctx.mine.get(key, [])
+    mine = list(ctx.mine.get(key, {}).values())
     return {"repo": repo.name, "project": repo.worklog_project, "error": error_text, "mine": mine, "prs": prs}
 
 

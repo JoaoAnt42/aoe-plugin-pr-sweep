@@ -69,6 +69,10 @@ def _waiting_for(pr: Pr, commenters: list[str], *, was_ready: bool) -> str | Non
     return next((reason for failed, reason in gates if failed), None)
 
 
+def _ci_ids(sent_ids: list[str]) -> list[str]:
+    return [sent for sent in sent_ids if sent.startswith("ci:")]
+
+
 def route(  # noqa: PLR0913, PLR0917
     pr: Pr,
     items: list[Item],
@@ -78,7 +82,7 @@ def route(  # noqa: PLR0913, PLR0917
     ci_rounds: int,
 ) -> tuple[str, Any]:
     new = [item for item in items if item.id not in sent_ids]
-    if sum(1 for sent in sent_ids if sent.startswith("ci:")) >= ci_rounds:
+    if len(_ci_ids(sent_ids)) >= ci_rounds:
         held = [item for item in new if item.id.startswith("ci:")]
         new = [item for item in new if item not in held]
         if held and not new:
@@ -92,7 +96,7 @@ def route(  # noqa: PLR0913, PLR0917
 def ci_spent(pr: Pr, sent_ids: list[str], ci_rounds: int) -> bool:
     if pr.rollup not in BAD_CHECKS:
         return False
-    rounds = [sent for sent in sent_ids if sent.startswith("ci:")]
+    rounds = _ci_ids(sent_ids)
     head = "ci:" + pr.sha
     return (rounds.index(head) if head in rounds else len(rounds)) >= ci_rounds
 
