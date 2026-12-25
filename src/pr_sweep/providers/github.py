@@ -1,6 +1,6 @@
 import os
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
@@ -50,7 +50,10 @@ query($id: ID!) {
           pageInfo { hasNextPage }
           nodes {
             __typename
-            ... on CheckRun { name status conclusion }
+            ... on CheckRun {
+              name status conclusion startedAt
+              checkSuite { status workflowRun { databaseId event workflow { databaseId } } }
+            }
             ... on StatusContext { context state }
           }
         }
@@ -219,23 +222,90 @@ def read_threads(ids: list[str], cfg: Config, token: str, account: str) -> list[
     ]
 
 
-def check_of(node: Any) -> tuple[str, str]:
-    if typed(node, str, "__typename") == "CheckRun":
-        name = typed(node, str, "name")
-        if typed(node, str, "status") != "COMPLETED":
-            return name, "PENDING"
-        return name, CHECK_ROLLUPS.get(typed(node, str, "conclusion"), "PENDING")
-    return typed(node, str, "context"), CHECK_ROLLUPS.get(typed(node, str, "state"), "PENDING")
+class WorkflowRun(NamedTuple):
+    workflow: tuple[int, str]
+    id: int
+    finished: bool
 
 
-def rollup_without_ignored(commit_id: str, state: str, cfg: Config, token: str) -> str | None:
+class Check(NamedTuple):
+    name: str
+    outcome: str
+    started: datetime | None
+    run: WorkflowRun | None
+
+
+def workflow_run_of(suite: Any) -> WorkflowRun | None:
+    finished = typed(suite, str, "status") == "COMPLETED"
+    found = suite["workflowRun"]
+    if found is None:
+        return None
+    workflow = (typed(found, int, "workflow", "databaseId"), typed(found, str, "event"))
+    return WorkflowRun(workflow, typed(found, int, "databaseId"), finished)
+
+
+def check_of(node: Any) -> Check:
+    if typed(node, str, "__typename") != "CheckRun":
+        return Check(typed(node, str, "context"), typed(node, str, "state"), None, None)
+    completed = typed(node, str, "status") == "COMPLETED"
+    return Check(
+        typed(node, str, "name"),
+        typed(node, str, "conclusion") if completed else "PENDING",
+        None if node["startedAt"] is None else moment(node, "startedAt"),
+        workflow_run_of(node["checkSuite"]),
+    )
+
+
+def started_again(check: Check, checks: list[Check]) -> bool:
+    if check.run is None or check.started is None:
+        return False
+    proves_nothing = {"CANCELLED"} if check.outcome == "CANCELLED" else {"CANCELLED", "SKIPPED"}
+    return any(
+        other.name == check.name
+        and other.run is not None
+        and other.run.workflow == check.run.workflow
+        and other.run.id != check.run.id
+        and other.started is not None
+        and other.started > check.started
+        and other.outcome not in proves_nothing
+        for other in checks
+    )
+
+
+def newest_later_run(run: WorkflowRun, checks: list[Check]) -> WorkflowRun | None:
+    later = [
+        other.run for other in checks if other.run and other.run.workflow == run.workflow and other.run.id > run.id
+    ]
+    return max(later, key=lambda found: found.id, default=None)
+
+
+def rolled_up(check: Check) -> str:
+    return CHECK_ROLLUPS.get(check.outcome, "PENDING")
+
+
+def counts_as(check: Check, checks: list[Check]) -> str | None:
+    state = rolled_up(check)
+    if state != "FAILURE":
+        return state
+    if started_again(check, checks):
+        return None
+    if check.outcome != "CANCELLED" or check.run is None:
+        return state
+    later = newest_later_run(check.run, checks)
+    if later is None:
+        return state
+    return None if later.finished else "PENDING"
+
+
+def rollup_of_checks(commit_id: str, state: str, cfg: Config, token: str) -> str | None:
     contexts = graphql(cfg, token, CHECKS_QUERY, id=commit_id)["node"]["statusCheckRollup"]["contexts"]
     if typed(contexts, bool, "pageInfo", "hasNextPage"):
         return state
     checks = [check_of(node) for node in typed(contexts, list, "nodes")]
-    kept = [rolled for name, rolled in checks if not is_bot(name, cfg.ignore_checks)]
-    if len(kept) == len(checks):
+    counted = [None if is_bot(check.name, cfg.ignore_checks) else counts_as(check, checks) for check in checks]
+    if counted == [rolled_up(check) for check in checks]:
         return state
+    kept = set(counted) - {None}
     if not kept:
         return None
     return "FAILURE" if "FAILURE" in kept else "PENDING" if "PENDING" in kept else "SUCCESS"
@@ -248,8 +318,8 @@ def read_pr(node: Any, cfg: Config, token: str, account: str) -> Pr:
     commit = node["commits"]["nodes"][0]["commit"]
     rollup = commit["statusCheckRollup"]
     state = None if rollup is None else typed(rollup, str, "state")
-    if cfg.ignore_checks and state not in (None, "SUCCESS"):
-        state = rollup_without_ignored(typed(commit, str, "id"), state, cfg, token)
+    if state not in (None, "SUCCESS"):
+        state = rollup_of_checks(typed(commit, str, "id"), state, cfg, token)
     decision = node["reviewDecision"]
     if decision is not None:
         typed(node, str, "reviewDecision")
