@@ -588,7 +588,7 @@ def worklog_entry(ctx: Context, repo: Repo, cutoff: datetime, opened: set[str]) 
     ]
     key = url_prefix(repo)
     if key in ctx.unread_mine:
-        error_text = "; ".join(filter(None, (error_text, UNREAD_MINE)))
+        error_text = "; ".join(filter(None, (UNREAD_MINE, error_text)))
     mine = list(ctx.mine.get(key, {}).values())
     return {"repo": repo.name, "project": repo.worklog_project, "error": error_text, "mine": mine, "prs": prs}
 

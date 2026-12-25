@@ -5094,3 +5094,13 @@ def test_the_worklog_file_says_when_my_own_prs_could_not_be_read(h, how):
     }
     assert listed_urls(found["acme/revs"]) == [pr_url("acme/revs", 1)]
     assert found["acme/revs"]["mine"] == found["acme/gadgets"]["mine"] == []
+
+
+def test_the_error_about_my_own_prs_comes_before_the_listing_error(h):
+    h.add_gitlab("group/lab")
+    for_worklog(h, "Tooling")
+    h.write_state("{not json")
+
+    assert h.run() == 1, h.out
+
+    assert to_review(h)["group/lab"]["error"] == f"{UNREAD_MINE}; listing is not supported on gitlab"
