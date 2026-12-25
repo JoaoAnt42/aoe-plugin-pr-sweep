@@ -249,42 +249,47 @@ def check_of(node: Any) -> Check:
     if typed(node, str, "__typename") != "CheckRun":
         return Check(typed(node, str, "context"), typed(node, str, "state"), None, None, None)
     completed = typed(node, str, "status") == "COMPLETED"
-    return Check(
-        typed(node, str, "name"),
-        typed(node, str, "conclusion") if completed else "PENDING",
-        None if node["startedAt"] is None else moment(node, "startedAt"),
-        None if node["completedAt"] is None else moment(node, "completedAt"),
-        workflow_run_of(node["checkSuite"]),
-    )
+    name = typed(node, str, "name")
+    outcome = typed(node, str, "conclusion") if completed else "PENDING"
+    started = None if node["startedAt"] is None else moment(node, "startedAt")
+    ended = None if node["completedAt"] is None else moment(node, "completedAt")
+    if outcome == "SKIPPED" and started and ended:
+        started = min(started, ended)
+    return Check(name, outcome, started, ended, workflow_run_of(node["checkSuite"]))
 
 
 def started_since(check: Check, when: datetime | None) -> bool:
     return check.started is not None and when is not None and check.started >= when
 
 
-def replaced_by(check: Check, checks: list[Check]) -> WorkflowRun | None:
+def proves_replaced(other: Check, check: Check) -> bool:
+    if other.outcome == "SKIPPED":
+        return check.outcome == "CANCELLED" and started_since(other, check.ended)
+    return other.outcome not in ("CANCELLED", "STALE")
+
+
+def replaced_by(check: Check, checks: list[Check]) -> list[WorkflowRun]:
     if check.run is None:
-        return None
-    cancelled = check.outcome == "CANCELLED"
-    proves_nothing = {"CANCELLED", "STALE"} if cancelled else {"CANCELLED", "STALE", "SKIPPED"}
+        return []
     peers = [(other, other.run) for other in checks if other.run and other.run.workflow == check.run.workflow]
+    namesakes = [(other, run) for other, run in peers if other.name == check.name]
     again = [
-        (other.started, run)
-        for other, run in peers
-        if other.name == check.name
-        and run.id != check.run.id
+        run
+        for other, run in namesakes
+        if run.id != check.run.id
         and check.started is not None
         and other.started is not None
         and other.started > check.started
-        and other.outcome not in proves_nothing
-        and (other.outcome != "SKIPPED" or started_since(other, check.ended))
+        and proves_replaced(other, check)
     ]
-    if again:
-        return max(again, key=lambda found: found[0])[1]
-    if not cancelled:
-        return None
-    later = [run for other, run in peers if run.id > check.run.id and started_since(other, check.ended)]
-    return max(later, key=lambda run: run.id, default=None)
+    if again or check.outcome != "CANCELLED":
+        return again
+    listed = {run.id for _, run in namesakes}
+    return [
+        run
+        for other, run in peers
+        if run.id > check.run.id and run.id not in listed and started_since(other, check.ended)
+    ]
 
 
 def rolled_up(check: Check) -> str:
@@ -295,10 +300,10 @@ def counts_as(check: Check, checks: list[Check]) -> str | None:
     state = rolled_up(check)
     if state != "FAILURE":
         return state
-    replacement = replaced_by(check, checks)
-    if replacement is None:
+    runs = replaced_by(check, checks)
+    if not runs:
         return state
-    return None if replacement.finished else "PENDING"
+    return None if all(run.finished for run in runs) else "PENDING"
 
 
 def rollup_of_checks(commit_id: str, state: str, cfg: Config, token: str) -> str | None:

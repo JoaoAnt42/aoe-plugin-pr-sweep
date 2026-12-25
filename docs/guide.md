@@ -344,10 +344,10 @@ For each of your open PRs (drafts are skipped), a run collects these items:
 - red CI, keyed by head sha. On GitHub, some checks don't count:
   - checks named in `ignore_checks`
   - a cancelled check, when the same check started later and passed, failed or is running. A skip counts too, but only when it started after the cancellation. "The same check" means the same name, workflow and event, in another workflow run
-  - a cancelled check, when its workflow has a newer run for the same event on the commit, and that run started a check after the cancellation
+  - a cancelled check, when its workflow has a newer run for the same event on the commit that doesn't list the check. That run must have started a check after the cancellation
   - a failed check, when the same check started later and passed, failed or is running. A skipped or cancelled one doesn't replace it
 
-  While the run that replaced a check is still going, the PR waits with `checks pending`. After that the replaced check doesn't count.
+  While any run that replaced a check is still going, the PR waits with `checks pending`. After that the replaced check doesn't count.
 
   A check without a GitHub Actions workflow run is never replaced. To tell which checks are replaced, a run makes one more `gh` call for each PR that isn't green, with or without `ignore_checks`. With more than 100 checks it keeps GitHub's own state.
 
