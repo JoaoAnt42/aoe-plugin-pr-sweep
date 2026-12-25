@@ -51,7 +51,7 @@ query($id: ID!) {
           nodes {
             __typename
             ... on CheckRun {
-              name status conclusion startedAt
+              name status conclusion startedAt completedAt
               checkSuite { status workflowRun { databaseId event workflow { databaseId } } }
             }
             ... on StatusContext { context state }
@@ -232,6 +232,7 @@ class Check(NamedTuple):
     name: str
     outcome: str
     started: datetime | None
+    ended: datetime | None
     run: WorkflowRun | None
 
 
@@ -246,37 +247,44 @@ def workflow_run_of(suite: Any) -> WorkflowRun | None:
 
 def check_of(node: Any) -> Check:
     if typed(node, str, "__typename") != "CheckRun":
-        return Check(typed(node, str, "context"), typed(node, str, "state"), None, None)
+        return Check(typed(node, str, "context"), typed(node, str, "state"), None, None, None)
     completed = typed(node, str, "status") == "COMPLETED"
     return Check(
         typed(node, str, "name"),
         typed(node, str, "conclusion") if completed else "PENDING",
         None if node["startedAt"] is None else moment(node, "startedAt"),
+        None if node["completedAt"] is None else moment(node, "completedAt"),
         workflow_run_of(node["checkSuite"]),
     )
 
 
-def started_again(check: Check, checks: list[Check]) -> bool:
-    if check.run is None or check.started is None:
-        return False
-    proves_nothing = {"CANCELLED"} if check.outcome == "CANCELLED" else {"CANCELLED", "SKIPPED"}
-    return any(
-        other.name == check.name
-        and other.run is not None
-        and other.run.workflow == check.run.workflow
-        and other.run.id != check.run.id
+def started_since(check: Check, when: datetime | None) -> bool:
+    return check.started is not None and when is not None and check.started >= when
+
+
+def replaced_by(check: Check, checks: list[Check]) -> WorkflowRun | None:
+    if check.run is None:
+        return None
+    cancelled = check.outcome == "CANCELLED"
+    proves_nothing = {"CANCELLED", "STALE"} if cancelled else {"CANCELLED", "STALE", "SKIPPED"}
+    peers = [(other, other.run) for other in checks if other.run and other.run.workflow == check.run.workflow]
+    again = [
+        (other.started, run)
+        for other, run in peers
+        if other.name == check.name
+        and run.id != check.run.id
+        and check.started is not None
         and other.started is not None
         and other.started > check.started
         and other.outcome not in proves_nothing
-        for other in checks
-    )
-
-
-def newest_later_run(run: WorkflowRun, checks: list[Check]) -> WorkflowRun | None:
-    later = [
-        other.run for other in checks if other.run and other.run.workflow == run.workflow and other.run.id > run.id
+        and (other.outcome != "SKIPPED" or started_since(other, check.ended))
     ]
-    return max(later, key=lambda found: found.id, default=None)
+    if again:
+        return max(again, key=lambda found: found[0])[1]
+    if not cancelled:
+        return None
+    later = [run for other, run in peers if run.id > check.run.id and started_since(other, check.ended)]
+    return max(later, key=lambda run: run.id, default=None)
 
 
 def rolled_up(check: Check) -> str:
@@ -287,14 +295,10 @@ def counts_as(check: Check, checks: list[Check]) -> str | None:
     state = rolled_up(check)
     if state != "FAILURE":
         return state
-    if started_again(check, checks):
-        return None
-    if check.outcome != "CANCELLED" or check.run is None:
+    replacement = replaced_by(check, checks)
+    if replacement is None:
         return state
-    later = newest_later_run(check.run, checks)
-    if later is None:
-        return state
-    return None if later.finished else "PENDING"
+    return None if replacement.finished else "PENDING"
 
 
 def rollup_of_checks(commit_id: str, state: str, cfg: Config, token: str) -> str | None:
