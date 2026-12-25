@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.12.0...v0.12.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* stop replaced check runs from turning a PR red ([#63](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/63)) ([38ab56f](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/38ab56f62a11a6169e5d0ca4d32bd5ee23277669))
+
 ## [0.12.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.11.0...v0.12.0) (2026-12-24)
 
 
