@@ -429,7 +429,7 @@ def test_a_bad_node_fails_only_that_pr(gh, repo, break_node):
 TESSL = "Tessl Verify"
 TESSL_CANCELLED = check_run(TESSL, conclusion="CANCELLED")
 BUILD_PASSED = check_run("build")
-NEWER = dict(run=2, started="2026-12-10T12:00:00Z")
+NEWER = dict(run=2, started="2026-12-10T12:00:00Z", ended="2026-12-10T12:00:00Z")
 LATER = "2026-12-10T11:00:00Z"
 LATEST = "2026-12-10T13:00:00Z"
 CANCELLED = check_run("test", conclusion="CANCELLED")
@@ -825,7 +825,10 @@ ROLLUP_CASES = {
     "an older workflow run re-run and skipped after a cancelled one": (
         [],
         "FAILURE",
-        [check_run("test", conclusion="CANCELLED", run=2), check_run("test", conclusion="SKIPPED", started=LATER)],
+        [
+            check_run("test", conclusion="CANCELLED", run=2),
+            check_run("test", conclusion="SKIPPED", started=LATER, ended=LATER),
+        ],
         "SUCCESS",
         1,
     ),
@@ -897,6 +900,112 @@ ROLLUP_CASES = {
         "FAILURE",
         [check_run("test", suite="IN_PROGRESS", **NEWER), CANCELLED],
         "PENDING",
+        1,
+    ),
+    "a newer run that skipped the check before its cancellation and went on": (
+        [],
+        "FAILURE",
+        [
+            SKIPPED_NEWER,
+            check_run("report", run=2, started=LATEST),
+            check_run("test", conclusion="CANCELLED", ended="2026-12-10T12:30:00Z"),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled re-run beside a newer run that passed before it and went on": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", started=LATER, ended=LATER),
+            check_run("test", run=2),
+            check_run("report", run=2, started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "an old skip that a re-run gave a later start": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", run=2, started=LATER, ended=LATER),
+            check_run("test", conclusion="SKIPPED", started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a newer run whose only later start is an old skip": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", ended=LATER),
+            check_run("lint", conclusion="SKIPPED", run=2, started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a skip without an end time after the cancellation": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="SKIPPED", run=2, started=LATER, ended=None), CANCELLED],
+        "SUCCESS",
+        1,
+    ),
+    "two newer runs without the cancelled check and the older still going": (
+        [],
+        "FAILURE",
+        [CANCELLED, check_run("lint", suite="IN_PROGRESS", **NEWER), check_run("lint", run=3, started=LATEST)],
+        "PENDING",
+        1,
+    ),
+    "two newer runs with the newest listed last": (
+        [],
+        "FAILURE",
+        [LINT_NEWER, CANCELLED, check_run("build", run=3, started=LATEST, suite="IN_PROGRESS")],
+        "PENDING",
+        1,
+    ),
+    "a newer run whose only check has no start time": (
+        [],
+        "FAILURE",
+        [check_run("lint", run=2, started=None), CANCELLED],
+        "FAILURE",
+        1,
+    ),
+    "an older workflow run re-run and stale after a cancelled one": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="CANCELLED", run=2), check_run("test", conclusion="STALE", started=LATER)],
+        "FAILURE",
+        1,
+    ),
+    "two later passes and the last started still going": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", run=2, started=LATEST, suite="IN_PROGRESS"),
+            FAILED,
+            check_run("test", run=3, started=LATER),
+        ],
+        "PENDING",
+        1,
+    ),
+    "two later passes and the first started still going": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", run=2, started=LATEST),
+            FAILED,
+            check_run("test", run=3, started=LATER, suite="IN_PROGRESS"),
+        ],
+        "PENDING",
+        1,
+    ),
+    "a passed check beside a newer pass in a run still going": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, BUILD_PASSED, check_run("build", suite="IN_PROGRESS", **NEWER)],
+        "SUCCESS",
         1,
     ),
 }
