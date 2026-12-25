@@ -253,8 +253,8 @@ def check_of(node: Any) -> Check:
     outcome = typed(node, str, "conclusion") if completed else "PENDING"
     started = None if node["startedAt"] is None else moment(node, "startedAt")
     ended = None if node["completedAt"] is None else moment(node, "completedAt")
-    if outcome == "SKIPPED" and started and ended:
-        started = min(started, ended)
+    if outcome == "SKIPPED":
+        started = ended or started
     return Check(name, outcome, started, ended, workflow_run_of(node["checkSuite"]))
 
 
@@ -262,10 +262,12 @@ def started_since(check: Check, when: datetime | None) -> bool:
     return check.started is not None and when is not None and check.started >= when
 
 
-def proves_replaced(other: Check, check: Check) -> bool:
+def replaces(other: Check, check: Check) -> bool:
     if other.outcome == "SKIPPED":
         return check.outcome == "CANCELLED" and started_since(other, check.ended)
-    return other.outcome not in ("CANCELLED", "STALE")
+    if check.started is None or other.started is None or other.outcome in ("CANCELLED", "STALE"):
+        return False
+    return other.started > check.started
 
 
 def replaced_by(check: Check, checks: list[Check]) -> list[WorkflowRun]:
@@ -273,15 +275,7 @@ def replaced_by(check: Check, checks: list[Check]) -> list[WorkflowRun]:
         return []
     peers = [(other, other.run) for other in checks if other.run and other.run.workflow == check.run.workflow]
     namesakes = [(other, run) for other, run in peers if other.name == check.name]
-    again = [
-        run
-        for other, run in namesakes
-        if run.id != check.run.id
-        and check.started is not None
-        and other.started is not None
-        and other.started > check.started
-        and proves_replaced(other, check)
-    ]
+    again = [run for other, run in namesakes if run.id != check.run.id and replaces(other, check)]
     if again or check.outcome != "CANCELLED":
         return again
     listed = {run.id for _, run in namesakes}
