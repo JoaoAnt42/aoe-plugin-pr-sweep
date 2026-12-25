@@ -69,7 +69,7 @@ The host, the Azure DevOps organization, the GitLab host and the project come fr
 
 `ignore_logins` entries are globs. They match case-insensitively. `[` and `]` are literal characters, not character classes, so `*[bot]` matches `dependabot[bot]`. On GitHub, GraphQL returns GitHub App logins with no `[bot]` suffix (`coderabbitai`, not `coderabbitai[bot]`), so `*[bot]` doesn't match their comments. List those apps by their plain login.
 
-`ignore_checks` entries are globs on a check's name, matched like `ignore_logins`: case-insensitive, with `[` and `]` literal. For a GitHub Actions check that's the job name alone: `build`, not the `CI / build` the PR page shows. It applies to GitHub only. An ignored check counts neither as failed nor as running, so a cancelled `Tessl Verify` no longer turns a PR red. A PR whose checks are all ignored waits with `checks none`. A PR with more than 100 checks isn't filtered. Each non-green PR costs one more `gh` call per run when the setting is on.
+`ignore_checks` entries are globs on a check's name, matched like `ignore_logins`: case-insensitive, with `[` and `]` literal. For a GitHub Actions check that's the job name alone: `build`, not the `CI / build` the PR page shows. It applies to GitHub only. An ignored check counts neither as failed nor as running, so a cancelled `Tessl Verify` no longer turns a PR red. A PR whose checks are all ignored waits with `checks none`. A PR with more than 100 checks isn't filtered. Runs that a newer run replaced don't count either, see [how a run decides](#how-a-run-decides).
 
 ### Bot review threads
 
@@ -341,7 +341,15 @@ For each of your open PRs (drafts are skipped), a run collects these items:
 - a `CHANGES_REQUESTED` review decision (on Azure DevOps, each negative vote)
 - comments and reviews since the head commit, except approvals, your own, empty ones and those by logins in `ignore_logins`. Comments by bots are sent but don't block Ready
 - a merge conflict, keyed by head sha
-- red CI, keyed by head sha. On GitHub, checks named in `ignore_checks` don't count
+- red CI, keyed by head sha. On GitHub, some checks don't count:
+  - checks named in `ignore_checks`
+  - a cancelled check, when the same check started later and passed, failed or is running. A skip counts too, but only when it started after the cancellation. "The same check" means the same name, workflow and event, in another workflow run
+  - a cancelled check, when its workflow has a newer run for the same event on the commit that doesn't list the check. That run must have started a check after the cancellation
+  - a failed check, when the same check started later and passed, failed or is running. A skipped or cancelled one doesn't replace it
+
+  While any run that replaced a check is still going, the PR waits with `checks pending`. After that the replaced check doesn't count.
+
+  A check without a GitHub Actions workflow run is never replaced. To tell which checks are replaced, a run makes one more `gh` call for each PR that isn't green, with or without `ignore_checks`. With more than 100 checks it keeps GitHub's own state.
 
 On Azure DevOps, a thread is sent when someone other than you commented last in it, and again on each new reply by a person. A thread whose last comment is yours still blocks Ready. Comments outside threads aren't collected.
 

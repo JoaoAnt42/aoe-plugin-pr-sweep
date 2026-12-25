@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 import harness
+from harness import check_run, checks_answer
 from pr_sweep import config
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
@@ -57,14 +58,6 @@ def commit_id_of(number):
     return f"C_{number}"
 
 
-def checks_answer(nodes, more=False):
-    return {"data": {"node": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}}}}}
-
-
-def check_run(name, status="COMPLETED", conclusion="SUCCESS"):
-    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
-
-
 def commit_status(context, state="SUCCESS"):
     return {"__typename": "StatusContext", "context": context, "state": state}
 
@@ -100,7 +93,7 @@ def pr_node(
                         "id": commit_id_of(number),
                         "committedDate": HEAD_DATE,
                         "statusCheckRollup": None if rollup is None else {"state": rollup},
-                        "_checks": checks_answer(checks) if isinstance(checks, list) else checks,
+                        "_checks": checks if isinstance(checks, dict) else checks_answer(checks or []),
                     }
                 }
             ]
@@ -193,7 +186,6 @@ class FakeGh:
                 for node in self.answer["data"]["search"]["nodes"]
                 if node["commits"]["nodes"][0]["commit"]["id"] == commit_id
             ]
-            assert commit["_checks"] is not None
             return subprocess.CompletedProcess(cmd, 0, json.dumps(commit["_checks"]), "")
         if cmd[1:3] == ["api", "graphql"] and "node(id:" in joined:
             pr_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
@@ -437,6 +429,17 @@ def test_a_bad_node_fails_only_that_pr(gh, repo, break_node):
 TESSL = "Tessl Verify"
 TESSL_CANCELLED = check_run(TESSL, conclusion="CANCELLED")
 BUILD_PASSED = check_run("build")
+NEWER = dict(run=2, started="2026-12-10T12:00:00Z", ended="2026-12-10T12:00:00Z")
+LATER = "2026-12-10T11:00:00Z"
+LATEST = "2026-12-10T13:00:00Z"
+CANCELLED = check_run("test", conclusion="CANCELLED")
+CANCELLED_LATE = check_run("test", conclusion="CANCELLED", ended=LATEST)
+FAILED = check_run("test", conclusion="FAILURE")
+PASSED_NEWER = check_run("test", **NEWER)
+SKIPPED_NEWER = check_run("test", conclusion="SKIPPED", **NEWER)
+RUNNING_NEWER = check_run("test", status="IN_PROGRESS", conclusion=None, suite="IN_PROGRESS", **NEWER)
+QUEUED_NEWER = check_run("test", status="QUEUED", conclusion=None, suite="QUEUED", **NEWER)
+LINT_NEWER = check_run("lint", **NEWER)
 ROLLUP_CASES = {
     "an ignored cancelled check beside a passed one": (
         [TESSL],
@@ -558,9 +561,473 @@ ROLLUP_CASES = {
         "FAILURE",
         1,
     ),
-    "an empty setting": ([], "FAILURE", [TESSL_CANCELLED, BUILD_PASSED], "FAILURE", 0),
+    "an empty setting": ([], "FAILURE", [TESSL_CANCELLED, BUILD_PASSED], "FAILURE", 1),
     "a green PR": ([TESSL], "SUCCESS", [TESSL_CANCELLED, BUILD_PASSED], "SUCCESS", 0),
     "a PR without a rollup": ([TESSL], None, [TESSL_CANCELLED, BUILD_PASSED], None, 0),
+    "a green PR with an empty setting": ([], "SUCCESS", [PASSED_NEWER, CANCELLED], "SUCCESS", 0),
+    "a cancelled check replaced by a newer pass": (
+        [],
+        "FAILURE",
+        [PASSED_NEWER, CANCELLED, BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
+    "a cancelled check replaced by a newer skip": (
+        [],
+        "FAILURE",
+        [CANCELLED, SKIPPED_NEWER, BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
+    "an errored PR with a replaced check": ([], "ERROR", [PASSED_NEWER, CANCELLED], "SUCCESS", 1),
+    "a failure in the older run beside a replaced check": (
+        [],
+        "FAILURE",
+        [PASSED_NEWER, CANCELLED, check_run("lint", conclusion="FAILURE")],
+        "FAILURE",
+        1,
+    ),
+    "a replaced check with an entry that matches nothing": (
+        [TESSL],
+        "FAILURE",
+        [PASSED_NEWER, CANCELLED, BUILD_PASSED],
+        "SUCCESS",
+        1,
+    ),
+    "a replaced check beside an ignored one": (
+        [TESSL],
+        "FAILURE",
+        [PASSED_NEWER, TESSL_CANCELLED, CANCELLED],
+        "SUCCESS",
+        1,
+    ),
+    "a pending PR with nothing replaced": ([], "PENDING", [BUILD_PASSED], "PENDING", 1),
+    "more than 100 checks with a replaced one": (
+        [],
+        "FAILURE",
+        checks_answer([PASSED_NEWER, CANCELLED], more=True),
+        "FAILURE",
+        1,
+    ),
+    "a newer failure after an older pass": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="FAILURE", run=2, started=LATER),
+            check_run("test"),
+            check_run("test", workflow=2, run=3, started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a failed check replaced by a newer pass": ([], "FAILURE", [PASSED_NEWER, FAILED], "SUCCESS", 1),
+    "a newer run queued after a failure": ([], "FAILURE", [QUEUED_NEWER, FAILED], "PENDING", 1),
+    "a newer run still going after a failure": ([], "FAILURE", [FAILED, RUNNING_NEWER], "PENDING", 1),
+    "a cancelled check replaced by a run still going": ([], "FAILURE", [RUNNING_NEWER, CANCELLED], "PENDING", 1),
+    "the same check name failed in another workflow": (
+        [],
+        "FAILURE",
+        [check_run("test", workflow=2, **NEWER), FAILED],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled check with only an older pass": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", run=2, started=LATER),
+            check_run("test"),
+            check_run("test", workflow=2, run=3, started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled check beside a newer run of another workflow": (
+        [],
+        "FAILURE",
+        [check_run("lint", workflow=2, suite="IN_PROGRESS", **NEWER), CANCELLED],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled check beside a newer run for another event": (
+        [],
+        "FAILURE",
+        [check_run("lint", event="push", suite="IN_PROGRESS", **NEWER), CANCELLED],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled check beside a later re-run of an older workflow run": (
+        [],
+        "FAILURE",
+        [
+            check_run("lint", started=LATER, suite="IN_PROGRESS"),
+            check_run("test", conclusion="CANCELLED", run=2),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a newer run that has not listed the cancelled check": (
+        [],
+        "FAILURE",
+        [check_run("lint", suite="IN_PROGRESS", **NEWER), CANCELLED],
+        "PENDING",
+        1,
+    ),
+    "a newer run that is queued and has not listed the cancelled check": (
+        [],
+        "FAILURE",
+        [CANCELLED, check_run("lint", conclusion="SKIPPED", suite="QUEUED", **NEWER)],
+        "PENDING",
+        1,
+    ),
+    "a newer run that completed without the cancelled check": (
+        [],
+        "FAILURE",
+        [LINT_NEWER, CANCELLED],
+        "SUCCESS",
+        1,
+    ),
+    "a newer run that completed with another check failed": (
+        [],
+        "FAILURE",
+        [check_run("lint", conclusion="FAILURE", **NEWER), CANCELLED],
+        "FAILURE",
+        1,
+    ),
+    "a failure with only a newer skip": ([], "FAILURE", [SKIPPED_NEWER, FAILED], "FAILURE", 1),
+    "a failure with only a newer cancelled run": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", **NEWER),
+            FAILED,
+            check_run("lint", run=3, started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a failure then a cancelled run then a skip": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="SKIPPED", run=3, started=LATEST),
+            FAILED,
+            check_run("test", conclusion="CANCELLED", **NEWER),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "an older workflow run re-run and failed": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="FAILURE", started=LATER), check_run("test", run=2)],
+        "FAILURE",
+        1,
+    ),
+    "an older workflow run re-run and passed after a cancelled one": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="CANCELLED", run=2), check_run("test", started=LATER)],
+        "SUCCESS",
+        1,
+    ),
+    "a failed check and a later pass in one workflow run": (
+        [],
+        "FAILURE",
+        [check_run("test", started=LATER), FAILED],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled check and a later pass in one workflow run": (
+        [],
+        "FAILURE",
+        [check_run("test", started=LATER), CANCELLED],
+        "FAILURE",
+        1,
+    ),
+    "a failure for one event and a pass for another": (
+        [],
+        "FAILURE",
+        [check_run("test", **NEWER), check_run("test", conclusion="FAILURE", event="push")],
+        "FAILURE",
+        1,
+    ),
+    "a failed check without a workflow run": (
+        [],
+        "FAILURE",
+        [check_run("test", run=None, started=LATER), check_run("test", conclusion="FAILURE", run=None)],
+        "FAILURE",
+        1,
+    ),
+    "a failed check without a workflow run beside one with it": (
+        [],
+        "FAILURE",
+        [PASSED_NEWER, check_run("test", conclusion="FAILURE", run=None)],
+        "FAILURE",
+        1,
+    ),
+    "a failed check beside a later pass without a workflow run": (
+        [],
+        "FAILURE",
+        [check_run("test", run=None, started=LATER), FAILED],
+        "FAILURE",
+        1,
+    ),
+    "a failed check without a start time": (
+        [],
+        "FAILURE",
+        [PASSED_NEWER, check_run("test", conclusion="FAILURE", started=None)],
+        "FAILURE",
+        1,
+    ),
+    "a failed check beside a pass without a start time": (
+        [],
+        "FAILURE",
+        [check_run("test", run=2, started=None), FAILED],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled check without a workflow run": (
+        [],
+        "FAILURE",
+        [check_run("test", run=None, started=LATER), check_run("test", conclusion="CANCELLED", run=None)],
+        "FAILURE",
+        1,
+    ),
+    "a replaced check beside checks without a workflow run": (
+        [],
+        "FAILURE",
+        [PASSED_NEWER, CANCELLED, check_run("CodeRabbit", run=None, started=None), commit_status("ci/legacy")],
+        "SUCCESS",
+        1,
+    ),
+    "a cancelled check without a workflow run beside one with it": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="CANCELLED", run=None), BUILD_PASSED],
+        "FAILURE",
+        1,
+    ),
+    "a newer run without the cancelled check beside a commit status": (
+        [],
+        "FAILURE",
+        [LINT_NEWER, CANCELLED, commit_status("ci/legacy")],
+        "SUCCESS",
+        1,
+    ),
+    "a cancelled run and a cancelled re-run of an older one": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="CANCELLED", run=2), check_run("test", conclusion="CANCELLED", started=LATER)],
+        "FAILURE",
+        1,
+    ),
+    "an older workflow run re-run and skipped after a cancelled one": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", run=2),
+            check_run("test", conclusion="SKIPPED", started=LATER, ended=LATER),
+        ],
+        "SUCCESS",
+        1,
+    ),
+    "two newer runs without the cancelled check and the newest still going": (
+        [],
+        "FAILURE",
+        [check_run("build", run=3, started=LATEST, suite="IN_PROGRESS"), CANCELLED, LINT_NEWER],
+        "PENDING",
+        1,
+    ),
+    "an older check still running beside a newer pass": (
+        [],
+        "PENDING",
+        [check_run("test", status="IN_PROGRESS", conclusion=None, ended=None, suite="IN_PROGRESS"), PASSED_NEWER],
+        "PENDING",
+        1,
+    ),
+    "a failure and a pass that started together": ([], "FAILURE", [check_run("test", run=2), FAILED], "FAILURE", 1),
+    "a failure with only a newer stale run": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="STALE", **NEWER), FAILED],
+        "FAILURE",
+        1,
+    ),
+    "a newer skip that started before the cancellation": ([], "FAILURE", [SKIPPED_NEWER, CANCELLED_LATE], "FAILURE", 1),
+    "a newer skip that started as the check was cancelled": (
+        [],
+        "FAILURE",
+        [SKIPPED_NEWER, check_run("test", conclusion="CANCELLED", ended=NEWER["started"])],
+        "SUCCESS",
+        1,
+    ),
+    "a newer run that started nothing after the cancellation": (
+        [],
+        "FAILURE",
+        [LINT_NEWER, CANCELLED_LATE],
+        "FAILURE",
+        1,
+    ),
+    "a newer run over before the cancellation and another still going": (
+        [],
+        "FAILURE",
+        [
+            check_run("lint", run=3, started=LATER),
+            check_run("lint", suite="IN_PROGRESS", **NEWER),
+            check_run("test", conclusion="CANCELLED", ended="2026-12-10T11:30:00Z"),
+        ],
+        "PENDING",
+        1,
+    ),
+    "a newer pass that started before the cancellation": ([], "FAILURE", [PASSED_NEWER, CANCELLED_LATE], "SUCCESS", 1),
+    "a newer skip of a cancelled check without an end time": (
+        [],
+        "FAILURE",
+        [SKIPPED_NEWER, check_run("test", conclusion="CANCELLED", ended=None)],
+        "FAILURE",
+        1,
+    ),
+    "a failed check replaced in a run still going": (
+        [],
+        "FAILURE",
+        [check_run("test", suite="IN_PROGRESS", **NEWER), FAILED],
+        "PENDING",
+        1,
+    ),
+    "a cancelled check replaced in a run still going": (
+        [],
+        "FAILURE",
+        [check_run("test", suite="IN_PROGRESS", **NEWER), CANCELLED],
+        "PENDING",
+        1,
+    ),
+    "a newer run that skipped the check before its cancellation and went on": (
+        [],
+        "FAILURE",
+        [
+            SKIPPED_NEWER,
+            check_run("report", run=2, started=LATEST),
+            check_run("test", conclusion="CANCELLED", ended="2026-12-10T12:30:00Z"),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a cancelled re-run beside a newer run that passed before it and went on": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", started=LATER, ended=LATER),
+            check_run("test", run=2),
+            check_run("report", run=2, started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "an old skip that a re-run gave a later start": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", run=2, started=LATER, ended=LATER),
+            check_run("test", conclusion="SKIPPED", started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a newer run whose only later start is an old skip": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", ended=LATER),
+            check_run("lint", conclusion="SKIPPED", run=2, started=LATEST),
+        ],
+        "FAILURE",
+        1,
+    ),
+    "a skip without an end time after the cancellation": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="SKIPPED", run=2, started=LATER, ended=None), CANCELLED],
+        "SUCCESS",
+        1,
+    ),
+    "two newer runs without the cancelled check and the older still going": (
+        [],
+        "FAILURE",
+        [CANCELLED, check_run("lint", suite="IN_PROGRESS", **NEWER), check_run("lint", run=3, started=LATEST)],
+        "PENDING",
+        1,
+    ),
+    "two newer runs with the newest listed last": (
+        [],
+        "FAILURE",
+        [LINT_NEWER, CANCELLED, check_run("build", run=3, started=LATEST, suite="IN_PROGRESS")],
+        "PENDING",
+        1,
+    ),
+    "a newer run whose only check has no start time": (
+        [],
+        "FAILURE",
+        [check_run("lint", run=2, started=None), CANCELLED],
+        "FAILURE",
+        1,
+    ),
+    "an older workflow run re-run and stale after a cancelled one": (
+        [],
+        "FAILURE",
+        [check_run("test", conclusion="CANCELLED", run=2), check_run("test", conclusion="STALE", started=LATER)],
+        "FAILURE",
+        1,
+    ),
+    "two later passes and the last started still going": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", run=2, started=LATEST, suite="IN_PROGRESS"),
+            FAILED,
+            check_run("test", run=3, started=LATER),
+        ],
+        "PENDING",
+        1,
+    ),
+    "two later passes and the first started still going": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", run=2, started=LATEST),
+            FAILED,
+            check_run("test", run=3, started=LATER, suite="IN_PROGRESS"),
+        ],
+        "PENDING",
+        1,
+    ),
+    "a passed check beside a newer pass in a run still going": (
+        [TESSL],
+        "FAILURE",
+        [TESSL_CANCELLED, BUILD_PASSED, check_run("build", suite="IN_PROGRESS", **NEWER)],
+        "SUCCESS",
+        1,
+    ),
+    "a skip queued before the cancellation and decided after it": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", started=LATER, ended="2026-12-10T11:30:00Z"),
+            check_run("test", conclusion="SKIPPED", run=2, started="2026-12-10T10:30:00Z", ended=NEWER["ended"]),
+        ],
+        "SUCCESS",
+        1,
+    ),
+    "a skip decided the second the check started and was cancelled": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", started=LATER, ended=LATER),
+            check_run("test", conclusion="SKIPPED", run=2, started=LATEST, ended=LATER),
+        ],
+        "SUCCESS",
+        1,
+    ),
 }
 
 
@@ -589,18 +1056,29 @@ def test_the_rollup_is_worked_out_from_the_checks_that_are_not_ignored(
         assert env["GH_TOKEN"] == TOKEN
 
 
-def test_the_search_selects_the_commit_id(gh, repo):
-    gh.answer = search_answer([pr_node(1)])
+def test_the_queries_select_the_commit_id_and_what_tells_check_runs_apart(gh, repo):
+    gh.answer = search_answer([pr_node(1, rollup="FAILURE")])
 
     github.list_mine(repo, Config(), TOKEN)
 
-    [(cmd, _)] = gh.graphql()
+    [(cmd, _), (checks_cmd, _)] = gh.graphql()
     commit_part = next(part for part in cmd if part.startswith("query=")).split("commits(last: 1)")[1]
     assert re.search(r"\bid\b", commit_part.split("reviewThreads")[0])
+    checks_query = " ".join(" ".join(checks_cmd).split())
+    assert re.search(r"\bstartedAt completedAt\b", checks_query)
+    assert "checkSuite { status workflowRun { databaseId event workflow { databaseId } } }" in checks_query
 
 
 def without(node, key):
     return {name: value for name, value in node.items() if name != key}
+
+
+def with_suite(change):
+    return [{**BUILD_PASSED, "checkSuite": change(BUILD_PASSED["checkSuite"])}]
+
+
+def with_workflow_run(change):
+    return with_suite(lambda suite: {**suite, "workflowRun": change(suite["workflowRun"])})
 
 
 BROKEN_ANSWERS = {
@@ -618,6 +1096,24 @@ BROKEN_ANSWERS = {
     "commit status without a state": [without(commit_status("ci/legacy"), "state")],
     "commit status state of the wrong type": [{**commit_status("ci/legacy"), "state": 5}],
     "errors body": {"errors": [{"message": "rate limited"}]},
+    "check run without a start time": [without(BUILD_PASSED, "startedAt")],
+    "check run start time of the wrong type": [{**BUILD_PASSED, "startedAt": 5}],
+    "check run without an end time": [without(BUILD_PASSED, "completedAt")],
+    "check run end time of the wrong type": [{**BUILD_PASSED, "completedAt": 5}],
+    "check run without a check suite": [without(BUILD_PASSED, "checkSuite")],
+    "check suite of the wrong type": [{**BUILD_PASSED, "checkSuite": 5}],
+    "check suite without a status": with_suite(lambda suite: without(suite, "status")),
+    "check suite status of the wrong type": with_suite(lambda suite: {**suite, "status": 5}),
+    "check suite without a workflow run": with_suite(lambda suite: without(suite, "workflowRun")),
+    "workflow run of the wrong type": with_workflow_run(lambda found: 5),
+    "workflow run without an id": with_workflow_run(lambda found: without(found, "databaseId")),
+    "workflow run id of the wrong type": with_workflow_run(lambda found: {**found, "databaseId": "1"}),
+    "workflow run without an event": with_workflow_run(lambda found: without(found, "event")),
+    "workflow run event of the wrong type": with_workflow_run(lambda found: {**found, "event": 5}),
+    "workflow run without a workflow": with_workflow_run(lambda found: without(found, "workflow")),
+    "workflow of the wrong type": with_workflow_run(lambda found: {**found, "workflow": 5}),
+    "workflow without an id": with_workflow_run(lambda found: {**found, "workflow": {}}),
+    "workflow id of the wrong type": with_workflow_run(lambda found: {**found, "workflow": {"databaseId": "1"}}),
 }
 
 
