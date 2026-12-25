@@ -113,8 +113,26 @@ def checks_answer(nodes, more=False):
     return {"data": {"node": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}}}}}
 
 
-def check_run(name, status="COMPLETED", conclusion="SUCCESS"):
-    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion}
+def check_run(
+    name,
+    status="COMPLETED",
+    conclusion="SUCCESS",
+    *,
+    run=1,
+    workflow=1,
+    event="pull_request",
+    started=HEAD_DATE,
+    suite="COMPLETED",
+):
+    found = {"databaseId": run, "event": event, "workflow": {"databaseId": workflow}}
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": status,
+        "conclusion": conclusion,
+        "startedAt": started,
+        "checkSuite": {"status": suite, "workflowRun": None if run is None else found},
+    }
 
 
 def pr_node(
@@ -152,7 +170,7 @@ def pr_node(
                         "id": commit_id_of(repo, number),
                         "committedDate": committed,
                         "statusCheckRollup": None if rollup is None else {"state": rollup},
-                        "_checks": checks_answer(checks) if isinstance(checks, list) else checks,
+                        "_checks": checks if isinstance(checks, dict) else checks_answer(checks or []),
                     }
                 }
             ]
@@ -612,7 +630,6 @@ class Fake:
             for node in answer["data"]["search"]["nodes"]
             if node["commits"]["nodes"][0]["commit"]["id"] == commit_id
         ]
-        assert commit["_checks"] is not None
         return done(0, json.dumps(commit["_checks"]))
 
     def review_threads(self, cmd):
