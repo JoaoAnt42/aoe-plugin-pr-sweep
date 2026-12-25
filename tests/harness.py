@@ -122,6 +122,7 @@ def check_run(
     workflow=1,
     event="pull_request",
     started=HEAD_DATE,
+    ended=HEAD_DATE,
     suite="COMPLETED",
 ):
     found = {"databaseId": run, "event": event, "workflow": {"databaseId": workflow}}
@@ -131,6 +132,7 @@ def check_run(
         "status": status,
         "conclusion": conclusion,
         "startedAt": started,
+        "completedAt": ended,
         "checkSuite": {"status": suite, "workflowRun": None if run is None else found},
     }
 
