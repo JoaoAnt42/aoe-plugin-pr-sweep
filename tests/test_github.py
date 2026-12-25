@@ -1008,6 +1008,26 @@ ROLLUP_CASES = {
         "SUCCESS",
         1,
     ),
+    "a skip queued before the cancellation and decided after it": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", started=LATER, ended="2026-12-10T11:30:00Z"),
+            check_run("test", conclusion="SKIPPED", run=2, started="2026-12-10T10:30:00Z", ended=NEWER["ended"]),
+        ],
+        "SUCCESS",
+        1,
+    ),
+    "a skip decided the second the check started and was cancelled": (
+        [],
+        "FAILURE",
+        [
+            check_run("test", conclusion="CANCELLED", started=LATER, ended=LATER),
+            check_run("test", conclusion="SKIPPED", run=2, started=LATEST, ended=LATER),
+        ],
+        "SUCCESS",
+        1,
+    ),
 }
 
 
