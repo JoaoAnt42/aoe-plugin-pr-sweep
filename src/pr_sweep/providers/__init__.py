@@ -19,9 +19,9 @@ def one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def summary(text: str) -> str:
+def summary(text: str, width: int = SUMMARY_WIDTH) -> str:
     text = one_line(text)
-    return text if len(text) <= SUMMARY_WIDTH else text[: SUMMARY_WIDTH - 3] + "..."
+    return text if len(text) <= width else text[: width - 3] + "..."
 
 
 def reason(result: CompletedProcess[str]) -> str:

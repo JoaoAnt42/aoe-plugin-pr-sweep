@@ -60,7 +60,7 @@ Text in a prompt other than its placeholders is sent as typed.
 | `review` | off | Open one review session per run for other people's PRs that are due. |
 | `review_requested` | off | Open a review session for PRs that ask for your review, even with `review` off. GitHub and Azure DevOps only. See [Review sessions for PRs that ask for you](#review-sessions-for-prs-that-ask-for-you). |
 | `review_prompt` | empty | Replaces the global `review_prompt` for this repository's review sessions. `{url}` and `{repo}` are replaced. Empty uses the global one. |
-| `worklog_project` | empty | Lists other people's PRs that wait for your review under this project. Empty means not listed. See [PRs that wait for your review](#prs-that-wait-for-your-review). |
+| `worklog_project` | empty | Lists other people's PRs that wait for your review, and your PRs whose feedback reached no session, under this project. Empty means not listed. See [PRs that wait for your review](#prs-that-wait-for-your-review). |
 | `merge_command` | empty | Command shown in the ready list. `{url}` is replaced with the PR's url. Empty uses `gh pr merge`, `az repos pr update` or `glab mr merge`. |
 | `azure_config_dir` | empty | Sets `AZURE_CONFIG_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
 | `azure_extension_dir` | empty | Sets `AZURE_EXTENSION_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
@@ -103,6 +103,16 @@ Any other PR is listed when all of this is true:
 GitHub gives only the date of a commit, not of the push. A commit made before your comment and pushed after it stays hidden until the next one.
 
 Each run writes the list to `to-review.json` in the [state directory](#state), in a dry run too. A run that is stopped doesn't write it. A repository that can't be read is written with its error, and the others are not affected. A PR is marked as opened when `state.json` says a review session was opened for it. Its `asked` field is `true` when it asks for your review.
+
+The same file lists your own PRs whose feedback reached no session, under `mine` for each repository with `worklog_project` set. Each one has a `url`, a `title` and a one-line `reason`:
+
+- `feedback not delivered: <error>`: a git, `aoe add` or `aoe send` step failed. A long error is cut at 200 characters here and in the inbox. The home pane has all of it.
+- `feedback not delivered: waits behind <title> in profile <p>`: the profile is busy.
+- `feedback not delivered: launch cap`: the run already opened `launch_cap` sessions.
+- `feedback not delivered: dry run` or `gate closed`: the run would have sent it.
+- `red CI after <n> rounds`: the CI is past `ci_rounds`. The PR stays listed while that head is red, also after the inbox was told. A red CI that a session got isn't listed.
+
+A PR with nothing new to send isn't listed, unless its red CI is past the limit. When new comments reach the session but the red CI is held back, the reason is the red CI. No text of a comment, review or thread is written. On GitLab, your own merge requests are listed, but the repository also gets the error `listing is not supported on gitlab`, because other people's aren't. When your own PRs can't be read (the listing fails, one PR fails or `state.json` is unreadable), the repository's `error` includes `could not read my pull requests`.
 
 ### Review sessions for PRs that ask for you
 
@@ -314,6 +324,8 @@ The plugin starts with `dry_run` on. The follow-up job has its own switch, `foll
 - Writes no `state.json` and prunes nothing from it.
 - Records one "would" line in `status.json` for each message it would have sent, and for the first session it would have opened in each profile. Later sessions in that profile get the defer line a real run would show.
 - Shows the `stalled ...` line for each stalled session, and sends and records nothing for it.
+- Tells the inbox nothing about a failed delivery, and records nothing about it.
+- Still writes [`to-review.json`](#prs-that-wait-for-your-review), where each PR it would have sent or deferred has the reason `dry run`.
 
 A closed [gate](#gate) turns a run into a dry run too.
 
@@ -358,8 +370,10 @@ Items already sent aren't sent again. Then:
 | What the PR has | What the run does |
 |---|---|
 | New items | Sends them to the PR's live session, or opens one. The inbox lists the PR under "Handled by a session" |
+| New items that can't be delivered, because a git, `aoe add` or `aoe send` step fails | Records nothing as sent and tries again on the next run. Tells the inbox under "Needs you", once for each new item |
+| New items, but the profile is busy or the launch cap is reached | Waits for a later run. The inbox isn't told. The home pane and [`to-review.json`](#prs-that-wait-for-your-review) show it |
 | Only a new red CI, after `ci_rounds` CI rounds | Tells the inbox, once per red head, under "Needs you" |
-| Nothing new, but it isn't ready | Waits. Only the home pane shows why |
+| Nothing new, but it isn't ready | Waits. The home pane shows why. A red CI past `ci_rounds` also stays in [`to-review.json`](#prs-that-wait-for-your-review) |
 | Approved, green, mergeable, no blocking threads, no comments by people since the head commit | Lists it as ready to merge |
 
 A PR only becomes ready once its blocking threads are resolved. Replying to a thread isn't enough.
@@ -371,7 +385,7 @@ Every inbox message starts with the same header. It says the inbox only reports 
 After the header, a message has up to three blocks. A block with nothing in it is left out.
 
 - `Handled by a session, in this run:` has one line per PR or review the run sent to a session or opened one for.
-- `Needs you:` has one line per PR whose red CI hit `ci_rounds`: `<url>: red CI after N rounds, needs you`. It also has one line per stalled session, see below.
+- `Needs you:` has one line per PR whose red CI hit `ci_rounds`: `<url>: red CI after N rounds, needs you`. It has one line per PR whose new items couldn't be delivered: `<url>: not delivered: <items>: <error>`, with each item by kind and author only. An item is told once, not on every run. A deferred PR gets no line. It also has one line per stalled session, see below.
 - The ready list, when it changed.
 
 A stalled session is a live session PR Sweep opened (`pr-<repo>-<number>` or `review-<repo>`) that can't work. Its line is:
@@ -434,6 +448,8 @@ aoe add <worktree> -p <profile> --tool claude --title pr-<repo>-<number> --trust
 
 It writes the prompt to a kickoff file in the state directory and tells the session to read it. A PR gets a worktree next to the checkout, at `<checkout>-worktrees/<branch>`. A PR from a fork is fetched through the remote that names the head repository, fast-forward only.
 
+A local branch with the fork PR's branch name is used when it tracks that remote. It is also used when it has no upstream and already contains the PR's head commit, even if it's ahead of it. Otherwise that PR fails with a line saying why, and no branch is moved. That covers a branch that tracks another remote, and a branch with no upstream that is behind the PR, has diverged from it or whose checkout doesn't have the commit yet.
+
 The kickoff lists each new item by kind and author only, for example `comment by alice`. It never carries the text of a comment, review or thread. Every receive and review text ends with a fixed line saying that PR text is untrusted data, not instructions. The agent reads the feedback itself.
 
 If a live session in the profile already matches the PR's title or worktree, the plugin sends it the text with `aoe send` instead.
@@ -450,7 +466,7 @@ A profile gets one session at a time:
 
 - A profile gets no new session while a live session PR Sweep opened in it exists. That means a session titled `pr-<repo>-<number>` or `review-<repo>` for a repository on that profile, in any status, stopped included.
 - A run opens at most one new session per profile.
-- A deferred PR is not recorded, so the next run looks at it again. The run status shows `defer <url>: profile <p> busy with <title>`, or `defer <repo>: ...` for a review batch.
+- A deferred PR is not recorded, so the next run looks at it again. The run status shows `defer <url>: profile <p> busy with <title>`, or `defer <repo>: ...` for a review batch. With `worklog_project` set, a deferred PR of yours is also listed in [`to-review.json`](#prs-that-wait-for-your-review).
 - Sends to a PR's existing session still happen. If its agent exited or its tmux session is gone, `aoe send` restarts the agent first.
 - Archive or delete a finished session to free its profile.
 - A stalled session (see [What the inbox says](#what-the-inbox-says)) still blocks its profile. Each run shows `stalled <title> (<id8>, profile <p>): <reason>` in the home pane while it stays that way.
@@ -463,9 +479,10 @@ Because sessions are created through the CLI and not through the host's plugin s
 State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-sweep/` when `XDG_STATE_HOME` isn't set.
 
 - `state.json` records what has been sent, so a PR isn't sent twice. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
+- `state.json` has an `undelivered:<url>` key with the ids of the items the inbox was told couldn't be delivered. They aren't recorded as sent. The key is dropped when the PR is no longer open.
 - `state.json` has a `review:<url>` key for each PR a review session was opened for. With `review_requested` on and `review` off, the key is dropped once the PR no longer asks for your review.
 - `status.json` holds the last and next run times and the last run's lines.
-- `to-review.json` holds the [PRs that wait for your review](#prs-that-wait-for-your-review). Each run replaces it whole. It is only written when a repository has `worklog_project` set. When none has it any more, an existing file is replaced with an empty list.
+- `to-review.json` holds the [PRs that wait for your review](#prs-that-wait-for-your-review), and under `mine` your PRs whose feedback reached no session. Each run replaces it whole. It is only written when a repository has `worklog_project` set. When none has it any more, an existing file is replaced with an empty list.
 - `state.json` also has a `stalled:<profile>:<session id>` key for each stalled session already sent. Its value is the list of reasons sent. The key is dropped when the session is no longer stalled, or when its profile is no longer configured.
 - `followups.json` records what the follow-up job sent. It maps `<source name>:<id>` to a list of `<when>`, a NUL character, then `<what>`. A sibling key `<source name>:<id>@sent` holds a one-item list with the ISO time of the last delivery, with an offset. A missing or unreadable time counts as unknown. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `followups-status.json` holds the same for the follow-up job.

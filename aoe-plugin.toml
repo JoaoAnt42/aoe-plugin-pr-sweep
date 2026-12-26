@@ -87,7 +87,7 @@ default = ""
 [[settings.fields]]
 key = "worklog_project"
 label = "Worklog project"
-description = "Lists other people's PRs that wait for your review under this project in to-review.json. GitHub and Azure DevOps only. Empty means not listed."
+description = "Lists under this project in to-review.json your PRs whose feedback reached no session, and other people's PRs that wait for your review (GitHub and Azure DevOps only). Empty means not listed."
 type = "string"
 default = ""
 

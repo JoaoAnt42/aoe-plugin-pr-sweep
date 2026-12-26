@@ -12,7 +12,7 @@ from pr_sweep.launcher import Ctx, Target
 from pr_sweep.models import Item, Pr, Review, Waiting
 from pr_sweep.proc import run
 from pr_sweep.providers import ado, github, gitlab, one_line, reason, summary
-from pr_sweep.routing import feedback, load_state, prune_state, review_due, route, save_state
+from pr_sweep.routing import ci_spent, feedback, load_state, prune_state, review_due, route, save_state
 
 INBOX = (
     "This is the pr-sweep inbox{scope}. It reports what pr-sweep did. "
@@ -33,6 +33,8 @@ GATE_UNRUNNABLE = (124, 126, 127)
 REVIEW_HEADER = "Run these reviews one at a time. Finish each one before you start the next."
 WORKLOG_FILE = "to-review.json"
 WORKLOG_MAX_AGE_DAYS = 30
+UNDELIVERED_WIDTH = 200
+UNREAD_MINE = "could not read my pull requests"
 
 
 @dataclass
@@ -60,6 +62,8 @@ class Context:
     users: dict[tuple[str, str, str], str | Failed] = field(default_factory=dict)
     ready: dict[str, list[tuple[Pr, Repo]]] = field(default_factory=dict)
     needs: dict[str, list[tuple[str, list[str], str]]] = field(default_factory=dict)
+    mine: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    unread_mine: set[str] = field(default_factory=set)
     checked: set[str] = field(default_factory=set)
     partial: set[str] = field(default_factory=set)
     cutoff: datetime | None = None
@@ -314,64 +318,98 @@ def owned_title(cfg: Config, profile: str, title: str) -> bool:
     return False
 
 
-def blocked(ctx: Context, profile: str, subject: str) -> bool:
+def blocked(ctx: Context, profile: str, subject: str) -> str | None:
     busy = ctx.launch.opened.get(profile) or launcher.busy_title(
         profile, lambda title: owned_title(ctx.cfg, profile, title)
     )
     if busy:
         ctx.say(f"defer {subject}: profile {profile} busy with {busy}")
-        return True
+        return f"waits behind {busy} in profile {profile}"
     if not ctx.cfg.dry_run and ctx.launch.created >= ctx.cfg.launch_cap:
         ctx.say(f"defer {subject}: launch cap")
-        return True
-    return False
+        return "launch cap"
+    return None
 
 
-def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
-    state, profile, cfg = ctx.state, repo.profile, ctx.cfg
-    sent = state.get(pr.url, [])
-    items, commenters = feedback(pr, repo.gh_account, cfg.ignore_logins)
-    kind, detail = route(pr, items, sent, commenters, pr.url in state.get(ready_key(profile), []), cfg.ci_rounds)
-    if kind == "wait":
-        ctx.say(f"{pr.url} wait: {detail}")
+def tell_undelivered(ctx: Context, pr: Pr, profile: str, items: list[Item], why: str) -> None:
+    key = f"undelivered:{pr.url}"
+    untold = [item for item in items if item.id not in ctx.state.get(key, [])]
+    if ctx.cfg.dry_run or not untold:
         return
-    if kind == "ready":
-        ctx.say(f"{pr.url} ready")
-        ctx.ready.setdefault(profile, []).append((pr, repo))
-        return
-    if kind == "capped":
-        line = f"{pr.url}: red CI after {cfg.ci_rounds} rounds, needs you"
-        ctx.say(f"{pr.url} wait: red CI after {cfg.ci_rounds} rounds, needs you")
-        if not cfg.dry_run:
-            ctx.needs.setdefault(profile, []).append((pr.url, [item.id for item in detail], line))
-        return
+    line = f"{pr.url}: not delivered: {', '.join(item.text for item in untold)}: {why}"
+    ctx.needs.setdefault(profile, []).append((key, [item.id for item in untold], line))
+
+
+def send_feedback(ctx: Context, pr: Pr, repo: Repo, sent: list[str], new: list[Item]) -> str | None:
+    profile, cfg = repo.profile, ctx.cfg
+    skipped = "gate closed" if ctx.gate_closed else "dry run"
     title = title_of(repo, pr)
     try:
         where = launcher.worktree_for(repo, pr) or launcher.worktree_target(repo, pr)
         live = launcher.find_session(profile, title, where, review_title(repo))
         session = live.id if live else None
-        shown = ", ".join(item.text for item in detail)
+        shown = ", ".join(item.text for item in new)
         ctx.say(f"{pr.url} send to {session}: {shown}" if session else f"{pr.url} receive: {shown}")
-        if not session and blocked(ctx, profile, pr.url):
-            return
+        if not session and (deferred := blocked(ctx, profile, pr.url)):
+            return skipped if cfg.dry_run else deferred
         if cfg.dry_run:
             would(ctx, profile, title, session)
             if not session:
                 ctx.launch.opened[profile] = title
-            return
+            return skipped
         if not session:
             where = launcher.ensure_worktree(repo, pr)
-        text = receive_text(ctx, pr, repo, detail)
+        text = receive_text(ctx, pr, repo, new)
         confirmed = launcher.deliver(pr_target(repo, pr, where), text, ctx.launch, session)
+    except Failed as error:
+        ctx.fail(f"{pr.url} {error}")
+        why = summary(str(error), UNDELIVERED_WIDTH)
+        tell_undelivered(ctx, pr, profile, new, why)
+        return why
+    try:
         named = (
             f"sent to {session_ref(live.title, live.id, profile)}"
             if live
             else f"opened {session_ref(title, ctx.launch.landed, profile)}"
         )
-        record(ctx, profile, pr.url, [*sent, *(item.id for item in detail)], f"{pr.url}: {named}: {shown}")
+        record(ctx, profile, pr.url, [*sent, *(item.id for item in new)], f"{pr.url}: {named}: {shown}")
         unconfirmed(ctx, confirmed, title)
     except Failed as error:
         ctx.fail(f"{pr.url} {error}")
+    return None
+
+
+def route_pr(ctx: Context, pr: Pr, repo: Repo, sent: list[str]) -> str | None:
+    state, profile, cfg = ctx.state, repo.profile, ctx.cfg
+    items, commenters = feedback(pr, repo.gh_account, cfg.ignore_logins)
+    kind, detail = route(pr, items, sent, commenters, pr.url in state.get(ready_key(profile), []), cfg.ci_rounds)
+    if kind == "receive":
+        return send_feedback(ctx, pr, repo, sent, detail)
+    if kind == "wait":
+        ctx.say(f"{pr.url} wait: {detail}")
+    elif kind == "ready":
+        ctx.say(f"{pr.url} ready")
+        ctx.ready.setdefault(profile, []).append((pr, repo))
+    else:
+        line = f"{pr.url}: red CI after {cfg.ci_rounds} rounds, needs you"
+        ctx.say(f"{pr.url} wait: red CI after {cfg.ci_rounds} rounds, needs you")
+        if not cfg.dry_run:
+            ctx.needs.setdefault(profile, []).append((pr.url, [item.id for item in detail], line))
+    return None
+
+
+def sweep_pr(ctx: Context, pr: Pr, repo: Repo) -> None:
+    rounds = ctx.cfg.ci_rounds
+    mine = ctx.mine.setdefault(url_prefix(repo), {})
+    sent = ctx.state.get(pr.url, [])
+    if undelivered := route_pr(ctx, pr, repo, sent):
+        why = f"feedback not delivered: {undelivered}"
+    elif ci_spent(pr, sent, rounds):
+        why = f"red CI after {rounds} rounds"
+    else:
+        mine.pop(pr.url, None)
+        return
+    mine[pr.url] = {"url": pr.url, "title": one_line(pr.title), "reason": why}
 
 
 def stalled_key(profile: str, session_id: str) -> str:
@@ -429,10 +467,13 @@ def check_all_stalls(ctx: Context) -> None:
 
 def sweep_repo(ctx: Context, repo: Repo) -> None:
     listing = list_repo(ctx, repo, mine=True)
+    if listing is None or listing.failed:
+        ctx.unread_mine.add(url_prefix(repo))
     if listing is None:
         return
     prs, drafts, failed = listing
-    prune_repo(ctx, repo, [*(pr.url for pr in prs), *drafts, *failed], ("",), dry_run=ctx.cfg.dry_run)
+    listed = [*(pr.url for pr in prs), *drafts, *failed]
+    prune_repo(ctx, repo, listed, ("", "undelivered:"), dry_run=ctx.cfg.dry_run)
     if not prs and not failed:
         ctx.say(f"{repo.name}: no open PRs")
     for pr in prs:
@@ -545,7 +586,11 @@ def worklog_entry(ctx: Context, repo: Repo, cutoff: datetime, opened: set[str]) 
         {**pr._asdict(), "committed_at": pr.committed_at.isoformat(), "opened": f"review:{pr.url}" in opened}
         for pr in found
     ]
-    return {"repo": repo.name, "project": repo.worklog_project, "error": error_text, "prs": prs}
+    key = url_prefix(repo)
+    if key in ctx.unread_mine:
+        error_text = "; ".join(filter(None, (UNREAD_MINE, error_text)))
+    mine = list(ctx.mine.get(key, {}).values())
+    return {"repo": repo.name, "project": repo.worklog_project, "error": error_text, "mine": mine, "prs": prs}
 
 
 def write_worklog(ctx: Context, opened: set[str]) -> None:
@@ -560,7 +605,7 @@ def write_worklog(ctx: Context, opened: set[str]) -> None:
         entries.append(worklog_entry(ctx, repo, cutoff, opened))
         if ctx.stop():
             return
-    entries += [{**asdict(item), "prs": []} for item in ctx.cfg.rejected]
+    entries += [{**asdict(item), "mine": [], "prs": []} for item in ctx.cfg.rejected]
     try:
         save_state(ctx.state_dir, {"repos": entries}, WORKLOG_FILE)
     except Failed as error:
@@ -675,7 +720,8 @@ def only_write_worklog(
     cfg: Config, state_dir: Path, stop: Callable[[], bool], lines: list[str], failures: int = 0
 ) -> RunResult:
     launch = Ctx(state_dir=state_dir / "kickoffs")
-    ctx = Context(cfg, state_dir, {}, launch, stop, lines, failures=failures)
+    unread = {url_prefix(repo) for repo in cfg.repos if repo.sweep}
+    ctx = Context(cfg, state_dir, {}, launch, stop, lines, failures=failures, unread_mine=unread)
     write_worklog(ctx, set())
     return RunResult(ctx.lines, ctx.failures)
 

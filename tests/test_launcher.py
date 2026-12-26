@@ -16,6 +16,7 @@ PROFILE = "work"
 OLD = "1" * 40
 NEW = "2" * 40
 DIVERGED = "4" * 40
+MISSING = "9" * 40
 
 
 def done(code=0, out="", err=""):
@@ -52,6 +53,7 @@ class World:
         self.timeouts = []
         self.ssh_command = None
         self.tracking = {}
+        self.upstream_unreadable = False
 
     def run(self, cmd, env=None, timeout=60):
         cmd = [str(part) for part in cmd]
@@ -90,6 +92,8 @@ class World:
             return done()
         if rest == ["config", "--get", "core.sshCommand"] and self.ssh_command:
             return done(0, self.ssh_command + "\n")
+        if rest[:2] == ["config", "--get"] and rest[2].startswith("branch.") and self.upstream_unreadable:
+            return done(128, "", "fatal: bad config")
         if rest[:2] == ["config", "--get"] and rest[2] in self.tracking:
             return done(0, self.tracking[rest[2]] + "\n")
         if rest[0] == "config":
@@ -102,7 +106,9 @@ class World:
                 sha = self.remote_refs.get(ref.removeprefix("refs/remotes/"))
             return done(0, sha + "\n") if sha else done(1, "", "fatal: Needed a single revision")
         if rest[:2] == ["merge-base", "--is-ancestor"]:
-            first, second = rest[2:4]
+            first, second = (self.resolve(ref) for ref in rest[2:4])
+            if first in (None, MISSING) or second in (None, MISSING):
+                return done(128, "", "fatal: Not a valid commit name")
             return done(0 if first == second or (first, second) == (OLD, NEW) else 1)
         if rest[0] == "update-ref":
             self.local[rest[1].removeprefix("refs/heads/")] = rest[2]
@@ -110,6 +116,13 @@ class World:
         if rest[:2] == ["worktree", "add"]:
             return done()
         return done(127, "", "unexpected command")
+
+    def resolve(self, ref):
+        if ref.startswith("refs/heads/"):
+            return self.local.get(ref.removeprefix("refs/heads/"))
+        if ref.startswith("refs/remotes/"):
+            return self.remote_refs.get(ref.removeprefix("refs/remotes/"))
+        return ref
 
     def git_verbs(self, *verb):
         return [rest for rest, _ in self.git_calls if tuple(rest[: len(verb)]) == verb]
@@ -590,8 +603,11 @@ def test_the_fetch_keeps_the_ssh_command_and_adds_batch_mode(world, monkeypatch,
 
 
 @pytest.mark.parametrize(("tracks", "reused"), [(None, False), ("origin", False), ("fork", True)])
-def test_a_fork_pr_reuses_a_worktree_on_its_branch_only_when_the_branch_tracks_the_fork(world, tracks, reused):
+def test_a_fork_pr_reuses_a_worktree_of_a_branch_without_its_head_only_when_the_branch_tracks_the_fork(
+    world, tracks, reused
+):
     world.remotes["fork"] = "git@github.com:me/widgets.git"
+    world.local["main"] = OLD
     if tracks:
         world.tracking["branch.main.remote"] = tracks
     pr = world.pr(branch="main", head_repo="me/widgets")
@@ -605,6 +621,65 @@ def test_a_fork_pr_reuses_a_worktree_on_its_branch_only_when_the_branch_tracks_t
 def test_a_fork_pr_whose_head_repo_is_gone_never_reuses_a_worktree(world):
     with pytest.raises(Failed, match="head repo is gone"):
         launcher.worktree_for(world.repo(), world.pr(branch="main", head_repo=""))
+
+
+def fork_pr(world, head, local, *, checked_out):
+    world.remotes["fork"] = "git@github.com:me/widgets.git"
+    world.local["feat/pr-1"] = local
+    world.remote_refs["fork/feat/pr-1"] = head
+    if checked_out:
+        where = world.worktree("feat/pr-1")
+        world.worktrees += f"worktree {where}\nHEAD {local}\nbranch refs/heads/feat/pr-1\n\n"
+    return world.pr(branch="feat/pr-1", head_repo="me/widgets")._replace(sha=head)
+
+
+@pytest.mark.parametrize("checked_out", [True, False], ids=["checked out", "not checked out"])
+@pytest.mark.parametrize(("head", "local"), [(NEW, NEW), (OLD, NEW)], ids=["at the head", "ahead of the head"])
+def test_a_fork_pr_is_accepted_on_a_branch_without_an_upstream_that_contains_its_head(world, head, local, checked_out):
+    pr = fork_pr(world, head, local, checked_out=checked_out)
+    where = world.worktree("feat/pr-1")
+    try:
+        found = launcher.ensure_worktree(world.repo(), pr)
+    except Failed as error:
+        found = str(error)
+    assert found == Path(where)
+    assert world.git_verbs("update-ref") == []
+    assert world.git_verbs("worktree", "add") == ([] if checked_out else [["worktree", "add", where, "feat/pr-1"]])
+
+
+@pytest.mark.parametrize("checked_out", [True, False], ids=["checked out", "not checked out"])
+@pytest.mark.parametrize(
+    ("head", "local", "tracks", "unreadable", "why"),
+    [
+        (NEW, NEW, "origin", False, "does not track fork$"),
+        (NEW, OLD, None, False, "doesn't contain the PR's head"),
+        (NEW, DIVERGED, None, False, "doesn't contain the PR's head"),
+        (MISSING, NEW, None, False, "doesn't contain the PR's head"),
+        (NEW, NEW, None, True, "cannot read the upstream of feat/pr-1: fatal: bad config"),
+    ],
+    ids=["tracks another remote", "behind the head", "diverged", "head not in the checkout", "unreadable upstream"],
+)
+def test_a_fork_pr_is_refused_and_no_branch_moves(world, head, local, tracks, unreadable, why, checked_out):  # noqa: PLR0913, PLR0917
+    pr = fork_pr(world, head, local, checked_out=checked_out)
+    if tracks:
+        world.tracking["branch.feat/pr-1.remote"] = tracks
+    world.upstream_unreadable = unreadable
+    with pytest.raises(Failed, match=why):
+        launcher.ensure_worktree(world.repo(), pr)
+    assert world.git_verbs("update-ref") == []
+    assert world.git_verbs("worktree", "add") == []
+
+
+def test_a_head_comparison_that_times_out_is_refused_with_that_reason(world, monkeypatch):
+    pr = fork_pr(world, NEW, NEW, checked_out=True)
+    answer = world.run
+
+    def timed_out(cmd, env=None, timeout=60):
+        return done(124, "", "timed out") if "merge-base" in cmd else answer(cmd, env=env, timeout=timeout)
+
+    monkeypatch.setattr(launcher, "run", timed_out)
+    with pytest.raises(Failed, match="cannot compare feat/pr-1 with the PR's head: timed out"):
+        launcher.worktree_for(world.repo(), pr)
 
 
 def shown(status):
