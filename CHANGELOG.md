@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.12.1...v0.12.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* deliver feedback on fork PRs without an upstream, and say when it can't be delivered ([#66](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/66)) ([1f63270](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/1f6327012a9cb7bdd951c0a125897effef745ff2))
+
 ## [0.12.1](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.12.0...v0.12.1) (2026-12-25)
 
 
