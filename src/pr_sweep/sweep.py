@@ -308,6 +308,10 @@ def would(ctx: Context, profile: str, title: str, session: str | None) -> None:
     ctx.say(would_line(profile, title, session))
 
 
+def active_repos(cfg: Config) -> list[Repo]:
+    return [repo for repo in cfg.repos if repo.profile not in cfg.paused_profiles]
+
+
 def owned_title(cfg: Config, profile: str, title: str) -> bool:
     for repo in cfg.repos:
         if repo.profile != profile:
@@ -459,7 +463,7 @@ def check_stalls(ctx: Context, profile: str) -> None:
 
 
 def check_all_stalls(ctx: Context) -> None:
-    for profile in dict.fromkeys(repo.profile for repo in ctx.cfg.repos if repo.sweep):
+    for profile in dict.fromkeys(repo.profile for repo in active_repos(ctx.cfg) if repo.sweep):
         if ctx.stop():
             return
         check_stalls(ctx, profile)
@@ -590,7 +594,21 @@ def worklog_entry(ctx: Context, repo: Repo, cutoff: datetime, opened: set[str]) 
     if key in ctx.unread_mine:
         error_text = "; ".join(filter(None, (UNREAD_MINE, error_text)))
     mine = list(ctx.mine.get(key, {}).values())
-    return {"repo": repo.name, "project": repo.worklog_project, "error": error_text, "mine": mine, "prs": prs}
+    return {
+        "repo": repo.name,
+        "project": repo.worklog_project,
+        "auto_review": auto_review(repo),
+        "paused": repo.profile in ctx.cfg.paused_profiles,
+        "error": error_text,
+        "mine": mine,
+        "prs": prs,
+    }
+
+
+def auto_review(repo: Repo) -> str:
+    if repo.review:
+        return "on"
+    return "requested" if repo.review_requested else "off"
 
 
 def write_worklog(ctx: Context, opened: set[str]) -> None:
@@ -652,6 +670,9 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
     needs = [entry for profile in members for entry in ctx.needs.get(profile, [])]
     if not (lines or changed or needs):
         return
+    if where in ctx.cfg.paused_profiles:
+        ctx.say(f"{title} not sent: profile {where} is paused")
+        return
     inbox = Ctx(state_dir=ctx.state_dir / "kickoffs")
     try:
         session = launcher.find_inbox(where, title)
@@ -699,10 +720,11 @@ def send_messages(ctx: Context) -> None:
             save_state(ctx.state_dir, ctx.state)
         except Failed as error:
             ctx.fail(str(error))
+    active = [profile for profile in profiles if profile not in ctx.cfg.paused_profiles]
     if ctx.cfg.inbox_mode == "overall":
-        send_group(ctx, "pr-sweep", ctx.cfg.inbox_profile, profiles, "")
+        send_group(ctx, "pr-sweep", ctx.cfg.inbox_profile, active, "")
         return
-    for profile in profiles:
+    for profile in active:
         send_group(ctx, f"pr-sweep-{profile}", profile, [profile], f" for profile {profile}")
 
 
@@ -720,7 +742,7 @@ def only_write_worklog(
     cfg: Config, state_dir: Path, stop: Callable[[], bool], lines: list[str], failures: int = 0
 ) -> RunResult:
     launch = Ctx(state_dir=state_dir / "kickoffs")
-    unread = {url_prefix(repo) for repo in cfg.repos if repo.sweep}
+    unread = {url_prefix(repo) for repo in active_repos(cfg) if repo.sweep}
     ctx = Context(cfg, state_dir, {}, launch, stop, lines, failures=failures, unread_mine=unread)
     write_worklog(ctx, set())
     return RunResult(ctx.lines, ctx.failures)
@@ -759,8 +781,9 @@ def run_once(cfg: Config, state_dir: Path, stop: Callable[[], bool] = lambda: Fa
     )
     opened = set(state)
     check_all_stalls(ctx)
-    passes = [(sweep_repo, repo) for repo in cfg.repos if repo.sweep]
-    passes += [(review_repo, repo) for repo in cfg.repos if repo.review or repo.review_requested]
+    repos = active_repos(cfg)
+    passes = [(sweep_repo, repo) for repo in repos if repo.sweep]
+    passes += [(review_repo, repo) for repo in repos if repo.review or repo.review_requested]
     for step, repo in passes:
         if stop():
             break

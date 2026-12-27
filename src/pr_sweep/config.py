@@ -93,6 +93,7 @@ class Config:
     rejected: list[Rejected] = field(default_factory=list)
     repos_unreadable: bool = False
     partial_profiles: set[str] = field(default_factory=set)
+    paused_profiles: list[str] = field(default_factory=list)
     frequency_minutes: int = 20
     dry_run: bool = True
     inbox_mode: str = "overall"
@@ -290,7 +291,25 @@ def _load_followups(raw: Any, cfg: Config) -> None:
             cfg.followup_lines.append(_item_problem(label, item.get("name"), error))
             continue
         taken.add(found.name)
+        if found.profile in cfg.paused_profiles:
+            cfg.followup_lines.append(f"{found.name}: paused")
+            continue
         cfg.followups.append(found)
+
+
+def _load_paused(raw: Any, cfg: Config) -> None:
+    if raw is not None and not isinstance(raw, list):
+        cfg.lines.append("paused_profiles is not a list")
+    cfg.paused_profiles = _strings(raw, [])
+
+
+def _report_unused_pauses(followups: Any, cfg: Config) -> None:
+    used = {repo.profile for repo in cfg.repos} | cfg.partial_profiles
+    if isinstance(followups, list):
+        used |= {_text(item.get("profile")) for item in followups if isinstance(item, dict)}
+    cfg.lines.extend(
+        f"paused_profiles: no repo or follow-up source uses {name}" for name in cfg.paused_profiles if name not in used
+    )
 
 
 def load(settings: dict[str, Any]) -> Config:
@@ -327,6 +346,8 @@ def load(settings: dict[str, Any]) -> Config:
     cfg.ignore_logins = _strings(settings.get("ignore_logins"), cfg.ignore_logins)
     cfg.ignore_checks = _strings(settings.get("ignore_checks"), cfg.ignore_checks)
     cfg.gitlab_hosts = _strings(settings.get("gitlab_hosts"), cfg.gitlab_hosts)
+    _load_paused(settings.get("paused_profiles"), cfg)
     _load_repos(settings.get("repos"), cfg)
     _load_followups(settings.get("followups"), cfg)
+    _report_unused_pauses(settings.get("followups"), cfg)
     return cfg
