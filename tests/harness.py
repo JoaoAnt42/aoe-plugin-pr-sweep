@@ -4,6 +4,7 @@ import os
 import re
 import traceback
 from contextlib import ExitStack
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -949,6 +950,7 @@ class Harness:
         self.config_lines = []
         self.rejected = []
         self.partial_profiles = set()
+        self.paused_profiles = []
         self.extra = {
             "receive_prompt": RECEIVE_PROMPT,
             "review_prompt": REVIEW_PROMPT,
@@ -959,7 +961,7 @@ class Harness:
         self.out = ""
 
     def config(self, dry_run=False):
-        return Config(
+        cfg = Config(
             repos=list(self.repos),
             lines=list(self.config_lines),
             rejected=list(self.rejected),
@@ -971,6 +973,8 @@ class Harness:
             gate=self.gate,
             **self.extra,
         )
+        cfg.paused_profiles = list(self.paused_profiles)
+        return cfg
 
     def checkout(self, where, remote):
         where.mkdir(parents=True)
@@ -1222,13 +1226,23 @@ class FollowHarness(Harness):
         self.fake.shell[f"{name}-source"] = (rc, json.dumps(list(items)) if out is None else out, err)
 
     def follow_config(self):
-        return Config(
+        cfg = Config(
             followups=list(self.sources),
             followup_lines=list(self.follow_lines),
             followup_dry_run=self.follow_dry_run,
             dry_run=self.sweep_dry_run,
             **self.follow_extra,
         )
+        if self.paused_profiles:
+            loaded = config.load(
+                {
+                    "paused_profiles": list(self.paused_profiles),
+                    "followups": [{**asdict(source), "path": str(source.path)} for source in self.sources],
+                }
+            )
+            cfg.followups = loaded.followups
+            cfg.followup_lines = [*self.follow_lines, *loaded.followup_lines]
+        return cfg
 
     def run_followups(self, stop=None):
         cfg = self.follow_config()

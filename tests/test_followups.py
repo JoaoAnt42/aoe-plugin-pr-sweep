@@ -744,3 +744,24 @@ def test_a_delivery_records_the_session_it_went_into_next_to_its_sent_time(h, ho
     assert len(h.fake.delivered) == 1
     assert state.get("aws:1@session") == recorded
     assert "aws:1@sent" in state
+
+
+@pytest.mark.parametrize("others", [False, True], ids=["alone", "beside a running profile"])
+def test_a_source_on_a_paused_profile_runs_nothing_says_paused_and_keeps_its_deliveries(h, others):
+    h.paused_profiles = ["work"]
+    h.add_source("aws", [item("old"), item("new")], profile="work", gate="aws-gate")
+    if others:
+        h.add_source("home", [item("c1")], profile="home")
+    kept = {**stamped("old"), "aws:old@sent": [days_ago(10)]}
+    h.write_followups(kept)
+    before = h.followups_file.read_text()
+
+    assert h.run_followups() == 0, h.out
+
+    assert [call[0] for call in h.fake.shell_calls] == (["home-source"] if others else [])
+    assert "aws: paused" in h.lines
+    assert [title for title, _ in h.fake.delivered] == ([HOME] if others else [])
+    if others:
+        assert {key: value for key, value in h.sent_state().items() if key.startswith("aws:")} == kept
+    else:
+        assert h.followups_file.read_text() == before

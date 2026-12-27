@@ -453,3 +453,33 @@ def test_a_repo_item_reads_review_requested_and_review_prompt_which_are_off_and_
         (False, ""),
         (False, ""),
     ]
+
+
+@pytest.mark.parametrize(
+    ("settings", "reported"),
+    [({}, False), ({"paused_profiles": []}, False), ({"paused_profiles": "work"}, True)],
+    ids=["not set", "empty", "not a list"],
+)
+def test_paused_profiles_that_is_unset_empty_or_not_a_list_pauses_nothing(settings, reported):
+    cfg = config.load(settings)
+
+    assert getattr(cfg, "paused_profiles", None) == []
+    assert any("paused_profiles" in line for line in [*cfg.lines, *cfg.followup_lines]) is reported
+
+
+def test_only_a_paused_name_that_no_repo_or_follow_up_source_uses_is_reported(tmp_path, origins):
+    path = checkout(tmp_path, "code", origins, GITHUB_ORIGIN)
+    (tmp_path / "work").mkdir()
+    rejected = {"repo": "acme/gone", "profile": "gamma"}
+
+    cfg = config.load(
+        {
+            "paused_profiles": ["alpha", "beta", "gamma", "ghost"],
+            "repos": [item(path, profile="alpha"), rejected],
+            "followups": [{**source_item(str(tmp_path / "work")), "profile": "beta"}],
+        }
+    )
+
+    lines = [*cfg.lines, *cfg.followup_lines]
+    assert any("ghost" in line for line in lines), lines
+    assert [line for line in lines if any(used in line for used in ("alpha", "beta", "gamma"))] == []
