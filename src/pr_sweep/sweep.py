@@ -631,7 +631,7 @@ def write_worklog(ctx: Context, opened: set[str]) -> None:
 
 
 def ready_section(ctx: Context, profile: str) -> list[str]:
-    if profile in ctx.partial:
+    if profile in ctx.partial or profile in ctx.cfg.paused_profiles:
         return [f"- {url}" for url in ctx.state.get(ready_key(profile), [])]
     return [
         f"- {pr.url} {one_line(pr.title)} ({repo.name}): {merge_step(pr, repo)}"
@@ -659,8 +659,9 @@ def ready_urls(ctx: Context, profile: str) -> list[str]:
     return sorted(pr.url for pr, _ in ctx.ready.get(profile, []))
 
 
-def send_group(ctx: Context, title: str, where: str, members: list[str], scope: str) -> None:
+def send_group(ctx: Context, title: str, where: str, listed: list[str], scope: str) -> None:
     state = ctx.state
+    members = [profile for profile in listed if profile not in ctx.cfg.paused_profiles]
     changed = [
         profile
         for profile in members
@@ -683,7 +684,7 @@ def send_group(ctx: Context, title: str, where: str, members: list[str], scope: 
             ctx,
             lines,
             [line for _, _, line in needs],
-            members,
+            listed,
             changed=bool(changed),
             scope=scope,
         )
@@ -720,11 +721,10 @@ def send_messages(ctx: Context) -> None:
             save_state(ctx.state_dir, ctx.state)
         except Failed as error:
             ctx.fail(str(error))
-    active = [profile for profile in profiles if profile not in ctx.cfg.paused_profiles]
     if ctx.cfg.inbox_mode == "overall":
-        send_group(ctx, "pr-sweep", ctx.cfg.inbox_profile, active, "")
+        send_group(ctx, "pr-sweep", ctx.cfg.inbox_profile, profiles, "")
         return
-    for profile in active:
+    for profile in profiles:
         send_group(ctx, f"pr-sweep-{profile}", profile, [profile], f" for profile {profile}")
 
 

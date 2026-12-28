@@ -961,11 +961,12 @@ class Harness:
         self.out = ""
 
     def config(self, dry_run=False):
-        cfg = Config(
+        return Config(
             repos=list(self.repos),
             lines=list(self.config_lines),
             rejected=list(self.rejected),
             partial_profiles=set(self.partial_profiles),
+            paused_profiles=list(self.paused_profiles),
             dry_run=dry_run,
             inbox_mode=self.inbox_mode,
             inbox_profile=self.inbox_profile,
@@ -973,8 +974,6 @@ class Harness:
             gate=self.gate,
             **self.extra,
         )
-        cfg.paused_profiles = list(self.paused_profiles)
-        return cfg
 
     def checkout(self, where, remote):
         where.mkdir(parents=True)

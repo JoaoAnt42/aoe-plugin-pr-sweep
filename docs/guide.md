@@ -187,7 +187,7 @@ paused_profiles = ["work"]
 While a profile is paused:
 
 - It gets no receive or review session, and no stalled-session check.
-- It gets no inbox message, and the inbox leaves it out.
+- It gets no inbox message. With `inbox_mode` set to `overall`, the ready list keeps the pull requests of its last list, and nothing new from it.
 - Its follow-up sources don't run their gate or their source. The Follow-ups pane shows `<name>: paused`.
 - What was recorded for it stays.
 - Its repositories with `worklog_project` set are still listed in [`to-review.json`](#prs-that-wait-for-your-review), with other people's PRs. Your own PRs aren't read, so `mine` stays empty.

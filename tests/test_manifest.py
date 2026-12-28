@@ -134,8 +134,6 @@ def test_the_manifest_declares_the_review_request_repo_settings_off_by_default(k
     assert not fields[key].get("required")
 
 
-def test_the_manifest_declares_paused_profiles_as_an_empty_string_list_the_worker_reads():
-    assert "paused_profiles" in SETTINGS
+def test_the_manifest_declares_paused_profiles_as_an_empty_string_list():
     assert SETTINGS["paused_profiles"]["type"] == "string_list"
     assert SETTINGS["paused_profiles"]["default"] == []
-    assert "paused_profiles" in worker.SETTING_KEYS

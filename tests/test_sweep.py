@@ -4309,11 +4309,29 @@ def test_a_paused_profile_gets_no_session_stall_check_or_message_and_keeps_its_r
     text = h.inbox() if mode == "overall" else h.inbox("work")
     assert pr_url(WIDGETS, 1) in text
     assert pr_url(WIDGETS, 2) in text
-    assert "gadgets" not in text
+    listed = pr_url("acme/gadgets", 9)
+    assert text.count("gadgets") == text.count(listed) == (1 if mode == "overall" else 0)
     assert "kept" not in text
     assert "nothing is ready now" not in text
+    assert "is paused" not in h.out
     assert {key: h.snapshot().get(key) for key in kept} == kept
     assert h.snapshot()[READY_KEY] == [pr_url(WIDGETS, 2)]
+
+
+def test_a_ready_pr_told_before_a_pause_stays_on_the_overall_list_sent_during_it(h):
+    h.add_repo(prs=[ready_pr(1)])
+    h.add_repo("acme/gadgets", account="acct-two", profile="home", prs=[ready_pr(2, "acme/gadgets")])
+    h.paused_profiles = ["home"]
+    h.write_state({"ready:home": [pr_url("acme/gadgets", 2)]})
+
+    assert h.run() == 0, h.out
+
+    assert pr_url(WIDGETS, 1) in h.inbox()
+    assert pr_url("acme/gadgets", 2) in h.inbox()
+
+    h.paused_profiles = []
+    assert h.run() == 0, h.out
+    assert h.inbox_deliveries() == 1
 
 
 def test_with_the_overall_inbox_profile_paused_the_messages_wait_and_the_pane_says_so(h):

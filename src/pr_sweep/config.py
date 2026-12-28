@@ -273,18 +273,20 @@ def _build_source(item: dict[str, Any], taken: set[str]) -> Source:
     return Source(name, profile, path, source, _text(item.get("gate")))
 
 
-def _load_followups(raw: Any, cfg: Config) -> None:
+def _load_followups(raw: Any, cfg: Config) -> set[str] | None:
     if raw is None:
         raw = []
     if not isinstance(raw, list):
         cfg.followup_lines.append("followups is not a list")
-        return
+        return None
     taken: set[str] = set()
+    profiles: set[str] = set()
     for index, item in enumerate(raw):
         label = f"followups[{index}]"
         if not isinstance(item, dict):
             cfg.followup_lines.append(f"{label}: not an object")
             continue
+        profiles.add(_text(item.get("profile")))
         try:
             found = _build_source(item, taken)
         except ValueError as error:
@@ -295,6 +297,7 @@ def _load_followups(raw: Any, cfg: Config) -> None:
             cfg.followup_lines.append(f"{found.name}: paused")
             continue
         cfg.followups.append(found)
+    return profiles
 
 
 def _load_paused(raw: Any, cfg: Config) -> None:
@@ -303,10 +306,10 @@ def _load_paused(raw: Any, cfg: Config) -> None:
     cfg.paused_profiles = _strings(raw, [])
 
 
-def _report_unused_pauses(followups: Any, cfg: Config) -> None:
-    used = {repo.profile for repo in cfg.repos} | cfg.partial_profiles
-    if isinstance(followups, list):
-        used |= {_text(item.get("profile")) for item in followups if isinstance(item, dict)}
+def _report_unused_pauses(followup_profiles: set[str] | None, cfg: Config) -> None:
+    if cfg.repos_unreadable or followup_profiles is None:
+        return
+    used = {repo.profile for repo in cfg.repos} | cfg.partial_profiles | followup_profiles
     cfg.lines.extend(
         f"paused_profiles: no repo or follow-up source uses {name}" for name in cfg.paused_profiles if name not in used
     )
@@ -348,6 +351,5 @@ def load(settings: dict[str, Any]) -> Config:
     cfg.gitlab_hosts = _strings(settings.get("gitlab_hosts"), cfg.gitlab_hosts)
     _load_paused(settings.get("paused_profiles"), cfg)
     _load_repos(settings.get("repos"), cfg)
-    _load_followups(settings.get("followups"), cfg)
-    _report_unused_pauses(settings.get("followups"), cfg)
+    _report_unused_pauses(_load_followups(settings.get("followups"), cfg), cfg)
     return cfg
