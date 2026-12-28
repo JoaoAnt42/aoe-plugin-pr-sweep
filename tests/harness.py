@@ -308,6 +308,12 @@ def done(code, out="", err=""):
     return SimpleNamespace(returncode=code, stdout=out, stderr=err)
 
 
+def completed(answer):
+    if isinstance(answer, SimpleNamespace):
+        return answer
+    return done(0, answer if isinstance(answer, str) else json.dumps(answer))
+
+
 def wt(path, branch):
     return f"{path}-worktrees/{branch.replace('/', '-')}"
 
@@ -637,9 +643,7 @@ class Fake:
         if (env or {}).get("GH_TOKEN") != self.tokens.get(account):
             return done(1, "", "HTTP 401: Bad credentials")
         answer = self.open_search.get(account, search_answer([]))
-        if isinstance(answer, SimpleNamespace):
-            return answer
-        return done(0, answer if isinstance(answer, str) else json.dumps(answer))
+        return completed(answer)
 
     def checks_lookup(self, cmd):
         commit_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
@@ -762,9 +766,7 @@ class Fake:
         if answer is None:
             self.unexpected.append(cmd)
             return done(127, "", "unexpected command")
-        if isinstance(answer, SimpleNamespace):
-            return answer
-        return done(0, answer if isinstance(answer, str) else json.dumps(answer))
+        return completed(answer)
 
     def glab(self, cmd, env, timeout):
         self.glab_calls.append((cmd, env, timeout))
@@ -772,9 +774,7 @@ class Fake:
         if answer is None:
             self.unexpected.append(cmd)
             return done(127, "", "unexpected command")
-        if isinstance(answer, SimpleNamespace):
-            return answer
-        return done(0, answer if isinstance(answer, str) else json.dumps(answer))
+        return completed(answer)
 
     def glab_answer(self, cmd):
         host = cmd[3]

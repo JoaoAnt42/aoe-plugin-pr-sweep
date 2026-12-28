@@ -4629,7 +4629,7 @@ def test_an_existing_worklog_file_is_emptied_once_no_repo_is_listed(h, repo_left
 
     assert h.run() == 0
 
-    assert json.loads(path.read_text())["repos"] == []
+    assert json.loads(path.read_text()) == {"repos": [], "open": {"prs": [], "errors": []}}
 
 
 @pytest.mark.parametrize("repo_configured", [True, False], ids=["a repo without worklog_project", "no repos at all"])
@@ -5231,7 +5231,7 @@ def test_every_open_pr_of_each_github_account_is_written_whatever_the_repo_setti
     h.add_repo("acme/gadgets", account="acct-two", profile="home")
     h.paused_profiles = ["home"]
     h.fake.open_search[ACCOUNT] = search_answer([open_node(1), open_node(2, "acme/elsewhere", draft=True)])
-    h.fake.open_search["acct-two"] = search_answer([open_node(3, "acme/gadgets", title="Add gadget")])
+    h.fake.open_search["acct-two"] = search_answer([open_node(3, "acme/gadgets", title="Add\n  gadget")])
 
     h.run()
 
@@ -5258,9 +5258,9 @@ def test_an_open_pr_found_twice_is_written_once(h):
 
 
 def test_my_open_prs_of_azure_devops_and_gitlab_repos_are_written_with_the_drafts(h):
-    h.add_shop(review_only=True, prs=[ado_pr(1), ado_pr(2, draft=True, title="Add till")])
+    h.add_shop(review_only=True, prs=[ado_pr(1), ado_pr(2, draft=True, title="Add\r\ntill")])
     for_worklog(h, "Retail")
-    mine = [glab_mr(3, "group/lab"), glab_mr(4, "group/lab", draft=True, title="Add bench")]
+    mine = [glab_mr(3, "group/lab"), glab_mr(4, "group/lab", draft=True, title="Add\n\tbench")]
     h.add_gitlab("group/lab", review_only=True, prs=mine)
 
     h.run()
@@ -5310,6 +5310,7 @@ def test_each_account_repo_or_rejected_item_that_cannot_be_read_adds_one_error_n
     h.add_repo("acme/one", account="locked-dev")
     h.add_repo("acme/two", account="broken-dev")
     h.add_repo("acme/three", account="many-dev")
+    h.add_repo("acme/four", account="broken-dev")
     h.add_shop(review_only=True)
     h.add_ledger(review_only=True, prs=[ado_pr(number) for number in range(1, 101)])
     h.add_gitlab("group/lab", review_only=True, prs=[glab_mr(number, "group/lab") for number in range(1, 101)])
@@ -5331,6 +5332,7 @@ def test_each_account_repo_or_rejected_item_that_cannot_be_read_adds_one_error_n
     unread = ["locked-dev", "broken-dev", "many-dev", SHOP_NAME, LEDGER_NAME, "group/lab", "acme/gone"]
     assert {name: sum(name in error for error in errors) for name in unread} == dict.fromkeys(unread, 1)
     assert len(errors) == len(unread), errors
+    assert [account for account, _ in h.fake.open_graphql].count("broken-dev") == 1
 
 
 MISSING = object()
@@ -5423,6 +5425,7 @@ def test_an_empty_answer_writes_an_empty_open_list_and_no_error(h):
 def test_a_run_stopped_while_it_lists_my_open_prs_leaves_the_worklog_file_as_it_was(h):
     h.add_repo()
     for_worklog(h, "Acme")
+    h.add_repo("acme/gadgets", account="acct-two")
     h.fake.open_search[ACCOUNT] = search_answer([open_node(1)])
     h.state_dir.mkdir(parents=True)
     path = h.state_dir / "to-review.json"
@@ -5431,4 +5434,5 @@ def test_a_run_stopped_while_it_lists_my_open_prs_leaves_the_worklog_file_as_it_
 
     h.run(stop=lambda: bool(h.fake.open_graphql))
 
+    assert [account for account, _ in h.fake.open_graphql] == [ACCOUNT]
     assert path.read_text() == old

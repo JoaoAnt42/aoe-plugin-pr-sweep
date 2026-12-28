@@ -146,6 +146,13 @@ def github_token(ctx: Context, repo: Repo) -> str | None:
     return ctx.tokens[account]
 
 
+def required_token(ctx: Context, repo: Repo) -> str:
+    token = github_token(ctx, repo)
+    if token is None:
+        raise Failed("no gh token")
+    return token
+
+
 def cached_user(ctx: Context, key: tuple[str, str, str], lookup: Callable[[], str]) -> str:
     if key not in ctx.users:
         try:
@@ -195,10 +202,7 @@ def gitlab_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], li
 
 
 def github_waiting(ctx: Context, repo: Repo, cutoff: datetime) -> tuple[list[Waiting], list[str]]:
-    token = github_token(ctx, repo)
-    if token is None:
-        raise Failed("no gh token")
-    return github.list_waiting(repo, ctx.cfg, token, cutoff)
+    return github.list_waiting(repo, ctx.cfg, required_token(ctx, repo), cutoff)
 
 
 def ado_waiting(ctx: Context, repo: Repo, cutoff: datetime) -> tuple[list[Waiting], list[str]]:
@@ -210,10 +214,7 @@ def gitlab_waiting(_ctx: Context, _repo: Repo, _cutoff: datetime) -> tuple[list[
 
 
 def github_open(ctx: Context, repo: Repo) -> tuple[list[OpenPr], list[str]]:
-    token = github_token(ctx, repo)
-    if token is None:
-        raise Failed("no gh token")
-    return github.list_open(repo.gh_account, ctx.cfg, token)
+    return github.list_open(repo.gh_account, ctx.cfg, required_token(ctx, repo))
 
 
 def ado_open(ctx: Context, repo: Repo) -> tuple[list[OpenPr], list[str]]:
