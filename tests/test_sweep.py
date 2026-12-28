@@ -61,6 +61,7 @@ from harness import (
     iterations_answer,
     ledger_url,
     listable_node,
+    open_node,
     option,
     person,
     policy,
@@ -4353,7 +4354,7 @@ def to_review(h):
     path = h.state_dir / "to-review.json"
     assert path.exists(), "to-review.json was not written"
     data = json.loads(path.read_text())
-    assert set(data) == {"repos"}
+    assert set(data) - {"open"} == {"repos"}
     for entry in data["repos"]:
         entry["mine"].sort(key=lambda found: found["url"])
         for found in entry["prs"]:
@@ -4628,7 +4629,7 @@ def test_an_existing_worklog_file_is_emptied_once_no_repo_is_listed(h, repo_left
 
     assert h.run() == 0
 
-    assert json.loads(path.read_text()) == {"repos": []}
+    assert json.loads(path.read_text())["repos"] == []
 
 
 @pytest.mark.parametrize("repo_configured", [True, False], ids=["a repo without worklog_project", "no repos at all"])
@@ -5209,3 +5210,225 @@ def test_the_error_about_my_own_prs_comes_before_the_listing_error(h):
     assert h.run() == 1, h.out
 
     assert to_review(h)["group/lab"]["error"] == f"{UNREAD_MINE}; listing is not supported on gitlab"
+
+
+def open_list(h):
+    path = h.state_dir / "to-review.json"
+    assert path.exists(), "to-review.json was not written"
+    data = json.loads(path.read_text())
+    assert "open" in data, "to-review.json has no open key"
+    assert set(data["open"]) == {"prs", "errors"}
+    return sorted(data["open"]["prs"], key=lambda found: found["url"]), data["open"]["errors"]
+
+
+def open_entry(url, repo, *, title="Rename widget", draft=False):
+    return {"url": url, "title": title, "repo": repo, "draft": draft}
+
+
+def test_every_open_pr_of_each_github_account_is_written_whatever_the_repo_settings(h):
+    h.add_repo()
+    for_worklog(h, "Acme")
+    h.add_repo("acme/gadgets", account="acct-two", profile="home")
+    h.paused_profiles = ["home"]
+    h.fake.open_search[ACCOUNT] = search_answer([open_node(1), open_node(2, "acme/elsewhere", draft=True)])
+    h.fake.open_search["acct-two"] = search_answer([open_node(3, "acme/gadgets", title="Add gadget")])
+
+    h.run()
+
+    assert open_list(h) == (
+        [
+            open_entry(pr_url("acme/elsewhere", 2), "acme/elsewhere", draft=True),
+            open_entry(pr_url("acme/gadgets", 3), "acme/gadgets", title="Add gadget"),
+            open_entry(pr_url(WIDGETS, 1), WIDGETS),
+        ],
+        [],
+    )
+
+
+def test_an_open_pr_found_twice_is_written_once(h):
+    h.add_repo()
+    for_worklog(h, "Acme")
+    h.add_repo("acme/gadgets", account="acct-two")
+    h.fake.open_search[ACCOUNT] = search_answer([open_node(1), open_node(1)])
+    h.fake.open_search["acct-two"] = search_answer([open_node(1)])
+
+    h.run()
+
+    assert open_list(h) == ([open_entry(pr_url(WIDGETS, 1), WIDGETS)], [])
+
+
+def test_my_open_prs_of_azure_devops_and_gitlab_repos_are_written_with_the_drafts(h):
+    h.add_shop(review_only=True, prs=[ado_pr(1), ado_pr(2, draft=True, title="Add till")])
+    for_worklog(h, "Retail")
+    mine = [glab_mr(3, "group/lab"), glab_mr(4, "group/lab", draft=True, title="Add bench")]
+    h.add_gitlab("group/lab", review_only=True, prs=mine)
+
+    h.run()
+
+    assert open_list(h) == (
+        [
+            open_entry(shop_url(1), SHOP_NAME),
+            open_entry(shop_url(2), SHOP_NAME, title="Add till", draft=True),
+            open_entry(glab_url("group/lab", 3), "group/lab"),
+            open_entry(glab_url("group/lab", 4), "group/lab", title="Add bench", draft=True),
+        ],
+        [],
+    )
+
+
+def test_listing_my_open_prs_opens_and_sends_nothing_and_leaves_state_mine_and_prs_alone(h):
+    h.paused_profiles = ["home"]
+    h.add_repo()
+    for_worklog(h, "Acme")
+    h.add_repo("acme/gadgets", account="acct-two", profile="home", prs=[asks(3, "acme/gadgets")])
+    for_worklog(h, "Gadgets")
+    h.fake.review_search["acme/gadgets"] = search_answer([listable_node(4, "acme/gadgets")])
+    h.add_shop(profile="home", prs=[ado_pr(1, reviewers=[reviewer("rev-a@shop.example", -10)])])
+    h.fake.open_search[ACCOUNT] = search_answer([open_node(5, "acme/elsewhere")])
+    h.fake.open_search["acct-two"] = search_answer([open_node(3, "acme/gadgets")])
+    h.write_state({pr_url("acme/gadgets", 9): ["t9"], "ready:home": [pr_url("acme/gadgets", 9)]})
+    before = h.state_text()
+
+    assert h.run() == 0, h.out
+
+    assert [found["url"] for found in open_list(h)[0]] == [
+        shop_url(1),
+        pr_url("acme/elsewhere", 5),
+        pr_url("acme/gadgets", 3),
+    ]
+    assert h.all_launches() == []
+    assert h.state_text() == before
+    found = to_review(h)
+    assert {name: entry["mine"] for name, entry in found.items()} == {WIDGETS: [], "acme/gadgets": []}
+    assert {name: listed_urls(entry) for name, entry in found.items()} == {
+        WIDGETS: [],
+        "acme/gadgets": [pr_url("acme/gadgets", 4)],
+    }
+
+
+def test_each_account_repo_or_rejected_item_that_cannot_be_read_adds_one_error_naming_it(h):
+    h.add_repo("acme/one", account="locked-dev")
+    h.add_repo("acme/two", account="broken-dev")
+    h.add_repo("acme/three", account="many-dev")
+    h.add_shop(review_only=True)
+    h.add_ledger(review_only=True, prs=[ado_pr(number) for number in range(1, 101)])
+    h.add_gitlab("group/lab", review_only=True, prs=[glab_mr(number, "group/lab") for number in range(1, 101)])
+    h.add_gitlab("group/fine", review_only=True, prs=[glab_mr(7, "group/fine")])
+    h.add_repo()
+    for_worklog(h, "Acme")
+    del h.fake.tokens["locked-dev"]
+    h.fake.open_search["broken-dev"] = done(1, "", "HTTP 502: Bad Gateway")
+    h.fake.open_search["many-dev"] = search_answer([open_node(2, "acme/three")], more=True)
+    h.fake.az_prs[SHOP_REPO] = done(1, "", "TF400813: not authorized")
+    h.fake.open_search[ACCOUNT] = search_answer([open_node(1)])
+    item = {"repo": "acme/gone", "profile": "work", "path": str(h.tmp / "gone"), "worklog_project": "Gadgets"}
+    h.rejected = config.load({"repos": [item]}).rejected
+
+    h.run()
+
+    prs, errors = open_list(h)
+    assert prs == [open_entry(pr_url(WIDGETS, 1), WIDGETS), open_entry(glab_url("group/fine", 7), "group/fine")]
+    unread = ["locked-dev", "broken-dev", "many-dev", SHOP_NAME, LEDGER_NAME, "group/lab", "acme/gone"]
+    assert {name: sum(name in error for error in errors) for name in unread} == dict.fromkeys(unread, 1)
+    assert len(errors) == len(unread), errors
+
+
+MISSING = object()
+BAD_GITHUB = {
+    "url": ("url", 5),
+    "title": ("title", 5),
+    "isDraft": ("isDraft", "no"),
+    "repository.nameWithOwner": ("repository", {"nameWithOwner": 5}),
+}
+BAD_ADO = {"pullRequestId": "2", "title": 5, "isDraft": "no"}
+BAD_GITLAB = {"web_url": 5, "title": 5, "draft": "no"}
+
+
+def spoiled(node, key, value):
+    if value is MISSING:
+        del node[key]
+    else:
+        node[key] = value
+    return node
+
+
+def bad_github_pr(field, how):
+    key, wrong = BAD_GITHUB[field]
+    if how == "missing":
+        wrong = {} if key == "repository" else MISSING
+    return spoiled(open_node(2), key, wrong)
+
+
+@pytest.mark.parametrize(
+    ("host", "field", "how"),
+    [
+        (host, field, how)
+        for host, fields in (("github", BAD_GITHUB), ("ado", BAD_ADO), ("gitlab", BAD_GITLAB))
+        for field in fields
+        for how in ("missing", "wrong type")
+    ]
+    + [(host, "errors", "body in a 200") for host in ("github", "ado", "gitlab")],
+)
+def test_a_malformed_answer_about_my_open_prs_adds_one_error_and_keeps_the_rest(h, host, field, how):
+    h.add_repo()
+    for_worklog(h, "Acme")
+    h.add_repo("acme/other", account="acct-two")
+    h.fake.open_search["acct-two"] = search_answer([open_node(9, "acme/other")])
+    expected = [open_entry(pr_url("acme/other", 9), "acme/other")]
+    errors_body = {"errors": [{"message": "rate limited"}]}
+    if host == "github":
+        good, url = open_node(1), pr_url(WIDGETS, 1)
+        answer = search_answer([good] if field == "errors" else [bad_github_pr(field, how), good])
+        h.fake.open_search[ACCOUNT] = {**answer, **errors_body} if field == "errors" else answer
+        kept = open_entry(url, WIDGETS)
+    elif host == "ado":
+        h.add_shop(review_only=True, prs=[ado_pr(1)])
+        if field == "errors":
+            h.fake.az_prs[SHOP_REPO] = errors_body
+        else:
+            wrong = MISSING if how == "missing" else BAD_ADO[field]
+            h.fake.az_prs[SHOP_REPO] = [spoiled(ado_pr(2), field, wrong), ado_pr(1)]
+        kept = open_entry(shop_url(1), SHOP_NAME)
+    else:
+        bad = glab_mr(2, "group/lab")
+        h.add_gitlab("group/lab", review_only=True, prs=[bad, glab_mr(1, "group/lab")])
+        if field == "errors":
+            h.fake.glab_mrs[(GITLAB_HOST, "group/lab")]["mine"] = errors_body
+        else:
+            spoiled(bad["mr"], field, MISSING if how == "missing" else BAD_GITLAB[field])
+        kept = open_entry(glab_url("group/lab", 1), "group/lab")
+    if field != "errors":
+        expected.append(kept)
+
+    assert h.run() == 0, h.out
+
+    prs, errors = open_list(h)
+    assert prs == sorted(expected, key=lambda found: found["url"])
+    assert len(errors) == 1, errors
+    assert isinstance(errors[0], str)
+    assert errors[0].strip()
+
+
+def test_an_empty_answer_writes_an_empty_open_list_and_no_error(h):
+    h.add_repo()
+    for_worklog(h, "Acme")
+    h.add_shop()
+    h.add_gitlab("group/lab")
+
+    h.run()
+
+    assert open_list(h) == ([], [])
+
+
+def test_a_run_stopped_while_it_lists_my_open_prs_leaves_the_worklog_file_as_it_was(h):
+    h.add_repo()
+    for_worklog(h, "Acme")
+    h.fake.open_search[ACCOUNT] = search_answer([open_node(1)])
+    h.state_dir.mkdir(parents=True)
+    path = h.state_dir / "to-review.json"
+    old = '{"repos": []}\n'
+    path.write_text(old)
+
+    h.run(stop=lambda: bool(h.fake.open_graphql))
+
+    assert path.read_text() == old

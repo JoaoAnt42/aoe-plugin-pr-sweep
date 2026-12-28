@@ -272,6 +272,10 @@ def search_answer(nodes, more=False):
     return {"data": {"search": {"issueCount": len(nodes), "pageInfo": {"hasNextPage": more}, "nodes": list(nodes)}}}
 
 
+def open_node(number, repo=WIDGETS, *, title="Rename widget", draft=False):
+    return {"url": pr_url(repo, number), "title": title, "isDraft": draft, "repository": {"nameWithOwner": repo}}
+
+
 def session(sid, title, state="live", profile="work", created="2026-12-14T08:00:00Z", path=None):
     found = {"id": sid, "title": title, "profile": profile, "state": state, "created_at": created}
     if path is not None:
@@ -506,6 +510,8 @@ class Fake:
         self.review_search = {}
         self.review_graphql = []
         self.graphql = []
+        self.open_search = {}
+        self.open_graphql = []
         self.lookups = []
         self.check_lookups = []
         self.sessions = {}
@@ -582,6 +588,9 @@ class Fake:
         if cmd[:3] == [GH, "api", "graphql"]:
             if "nodes(ids" in joined:
                 return self.thread_lookup(joined, env)
+            query = next((part.removeprefix("q=") for part in cmd if part.startswith("q=")), "")
+            if everywhere := re.fullmatch(r"is:pr is:open author:(\S+)", query):
+                return self.account_search(everywhere.group(1), env)
             asked = re.search(r"repo:([^\s\"\\]+) is:pr is:open (?:-author|user-review-requested):([^\s\"\\]+)", joined)
             if asked:
                 self.review_graphql.append((asked.group(1), asked.group(2), env))
@@ -622,6 +631,15 @@ class Fake:
             return self.git(cmd, env)
         self.unexpected.append(cmd)
         return done(127, "", "unexpected command")
+
+    def account_search(self, account, env):
+        self.open_graphql.append((account, env))
+        if (env or {}).get("GH_TOKEN") != self.tokens.get(account):
+            return done(1, "", "HTTP 401: Bad credentials")
+        answer = self.open_search.get(account, search_answer([]))
+        if isinstance(answer, SimpleNamespace):
+            return answer
+        return done(0, answer if isinstance(answer, str) else json.dumps(answer))
 
     def checks_lookup(self, cmd):
         commit_id = next(part.removeprefix("id=") for part in cmd if part.startswith("id="))
@@ -780,15 +798,17 @@ class Fake:
         lists = self.glab_mrs.get((host, route[1])) if route else None
         if lists is None:
             return None
-        entries = lists["mine"] + lists["others"]
-        if route[4]:
-            return next((entry["commit"] for entry in entries if entry["mr"]["sha"] == route[4]), None)
-        if route[2] is None:
+        if route[2] is None and not route[4]:
             listing = lists["mine" if "author_username" in query else "others"]
+            if isinstance(listing, dict):
+                return listing
             return [
                 {key: value for key, value in entry["mr"].items() if key not in ("head_pipeline", "pipeline")}
                 for entry in listing
             ]
+        entries = lists["mine"] + lists["others"]
+        if route[4]:
+            return next((entry["commit"] for entry in entries if entry["mr"]["sha"] == route[4]), None)
         entry = next((entry for entry in entries if entry["mr"]["iid"] == int(route[2])), None)
         if entry is None:
             return None
