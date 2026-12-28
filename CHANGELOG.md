@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.12.2...v0.13.0) (2026-12-28)
+
+
+### Features
+
+* pause a profile, and tell Worklog each repo's auto review and pause ([#68](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/68)) ([63686d7](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/63686d7b18e055773ab256d6f466bab17a9cc76a))
+
 ## [0.12.2](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.12.1...v0.12.2) (2026-12-26)
 
 
