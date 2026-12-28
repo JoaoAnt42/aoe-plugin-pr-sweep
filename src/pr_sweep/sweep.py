@@ -9,7 +9,7 @@ from pr_sweep import launcher
 from pr_sweep.config import Config, Repo, short_name
 from pr_sweep.errors import Failed
 from pr_sweep.launcher import Ctx, Target
-from pr_sweep.models import Item, Pr, Review, Waiting
+from pr_sweep.models import Item, OpenPr, Pr, Review, Waiting
 from pr_sweep.proc import run
 from pr_sweep.providers import ado, github, gitlab, one_line, reason, summary
 from pr_sweep.routing import ci_spent, feedback, load_state, prune_state, review_due, route, save_state
@@ -181,9 +181,13 @@ def ado_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[
     return reviews, failures, []
 
 
-def gitlab_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str], list[str]] | None:
+def gitlab_user(ctx: Context, repo: Repo) -> str:
     key = ("gitlab", repo.gitlab_host, "")
-    user = cached_user(ctx, key, lambda: gitlab.glab_user(repo))
+    return cached_user(ctx, key, lambda: gitlab.glab_user(repo))
+
+
+def gitlab_fetch(ctx: Context, repo: Repo, *, mine: bool) -> tuple[list[Any], list[str], list[str]] | None:
+    user = gitlab_user(ctx, repo)
     if mine:
         return gitlab.list_mine(repo, ctx.cfg, user)
     reviews, failures = gitlab.list_others(repo, ctx.cfg, user, cutoff=ctx.cutoff)
@@ -203,6 +207,21 @@ def ado_waiting(ctx: Context, repo: Repo, cutoff: datetime) -> tuple[list[Waitin
 
 def gitlab_waiting(_ctx: Context, _repo: Repo, _cutoff: datetime) -> tuple[list[Waiting], list[str]]:
     raise Failed("listing is not supported on gitlab")
+
+
+def github_open(ctx: Context, repo: Repo) -> tuple[list[OpenPr], list[str]]:
+    token = github_token(ctx, repo)
+    if token is None:
+        raise Failed("no gh token")
+    return github.list_open(repo.gh_account, ctx.cfg, token)
+
+
+def ado_open(ctx: Context, repo: Repo) -> tuple[list[OpenPr], list[str]]:
+    return ado.list_open(repo, ado_user(ctx, repo))
+
+
+def gitlab_open(ctx: Context, repo: Repo) -> tuple[list[OpenPr], list[str]]:
+    return gitlab.list_open(repo, gitlab_user(ctx, repo))
 
 
 def github_merge_step(pr: Pr, _repo: Repo) -> str:
@@ -226,14 +245,19 @@ class Host(NamedTuple):
     merge_step: Callable[[Pr, Repo], str]
     fetch: Callable[..., tuple[list[Any], list[str], list[str]] | None]
     waiting: Callable[[Context, Repo, datetime], tuple[list[Waiting], list[str]]]
+    open_list: Callable[[Context, Repo], tuple[list[OpenPr], list[str]]]
 
 
 HOSTS = {
     "github": Host(
-        lambda repo: f"https://github.com/{repo.name}/pull/", github_merge_step, github_fetch, github_waiting
+        lambda repo: f"https://github.com/{repo.name}/pull/",
+        github_merge_step,
+        github_fetch,
+        github_waiting,
+        github_open,
     ),
-    "ado": Host(ado.url_prefix, ado_merge_step, ado_fetch, ado_waiting),
-    "gitlab": Host(gitlab.url_prefix, gitlab_merge_step, gitlab_fetch, gitlab_waiting),
+    "ado": Host(ado.url_prefix, ado_merge_step, ado_fetch, ado_waiting, ado_open),
+    "gitlab": Host(gitlab.url_prefix, gitlab_merge_step, gitlab_fetch, gitlab_waiting, gitlab_open),
 }
 
 
@@ -611,6 +635,29 @@ def auto_review(repo: Repo) -> str:
     return "requested" if repo.review_requested else "off"
 
 
+def open_prs(ctx: Context) -> dict[str, Any]:
+    sources = {
+        (repo.gh_account, "") if repo.host == "github" else (repo.name, url_prefix(repo)): repo
+        for repo in ctx.cfg.repos
+    }
+    found: dict[str, OpenPr] = {}
+    errors: list[str] = []
+    for (name, _), repo in sources.items():
+        if ctx.stop():
+            break
+        try:
+            prs, failures = HOSTS[repo.host].open_list(ctx, repo)
+        except Failed as error:
+            prs, failures = [], [str(error)]
+        if failures:
+            error_text = "; ".join(failures)
+            ctx.say(f"{name} open list: {error_text}")
+            errors.append(f"{name}: {error_text}")
+        found.update((pr.url, pr) for pr in prs)
+    errors += [f"{item.repo}: {item.error}" for item in ctx.cfg.rejected]
+    return {"prs": [pr._asdict() for pr in found.values()], "errors": errors}
+
+
 def write_worklog(ctx: Context, opened: set[str]) -> None:
     if ctx.cfg.repos_unreadable or ctx.stop():
         return
@@ -624,8 +671,11 @@ def write_worklog(ctx: Context, opened: set[str]) -> None:
         if ctx.stop():
             return
     entries += [{**asdict(item), "mine": [], "prs": []} for item in ctx.cfg.rejected]
+    mine_open = open_prs(ctx)
+    if ctx.stop():
+        return
     try:
-        save_state(ctx.state_dir, {"repos": entries}, WORKLOG_FILE)
+        save_state(ctx.state_dir, {"repos": entries, "open": mine_open}, WORKLOG_FILE)
     except Failed as error:
         ctx.fail(str(error))
 

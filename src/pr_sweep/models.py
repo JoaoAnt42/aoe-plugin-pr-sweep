@@ -54,3 +54,10 @@ class Waiting(NamedTuple):
     author: str
     committed_at: datetime
     asked: bool = False
+
+
+class OpenPr(NamedTuple):
+    url: str
+    title: str
+    repo: str
+    draft: bool

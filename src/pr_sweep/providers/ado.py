@@ -5,9 +5,20 @@ from urllib.parse import quote, unquote
 
 from pr_sweep.config import Config, Repo, short_name
 from pr_sweep.errors import Failed
-from pr_sweep.models import Item, Pr, Review, Thread, Waiting
+from pr_sweep.models import Item, OpenPr, Pr, Review, Thread, Waiting
 from pr_sweep.proc import run
-from pr_sweep.providers import collect, is_bot, moment, parse_json, reason, stale_skip, summary, thread_of, typed
+from pr_sweep.providers import (
+    collect,
+    is_bot,
+    moment,
+    one_line,
+    parse_json,
+    reason,
+    stale_skip,
+    summary,
+    thread_of,
+    typed,
+)
 
 EPOCH = datetime.fromtimestamp(0, UTC)
 REVIEW_LIMIT = 100
@@ -205,6 +216,21 @@ def read_ado(repo: Repo, creator: str | None, top: int | None = None) -> list[An
 def pr_url(repo: Repo, node: Any) -> str | None:
     number = node.get("pullRequestId") if isinstance(node, dict) else None
     return f"{url_prefix(repo)}{number}" if type(number) is int else None
+
+
+def read_open(repo: Repo, node: Any) -> OpenPr:
+    return OpenPr(
+        f"{url_prefix(repo)}{typed(node, int, 'pullRequestId')}",
+        one_line(typed(node, str, "title")),
+        repo.name,
+        typed(node, bool, "isDraft"),
+    )
+
+
+def list_open(repo: Repo, user: str) -> tuple[list[OpenPr], list[str]]:
+    listed = read_ado(repo, user, REVIEW_LIMIT)
+    found, failures, _ = collect(listed, lambda node: pr_url(repo, node), lambda node, _: read_open(repo, node))
+    return found, failures
 
 
 def list_mine(repo: Repo, cfg: Config, user: str) -> tuple[list[Pr], list[str], list[str]]:
