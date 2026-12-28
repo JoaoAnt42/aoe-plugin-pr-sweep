@@ -476,7 +476,7 @@ def test_only_a_paused_name_that_no_repo_or_follow_up_source_uses_is_reported(tm
         {
             "paused_profiles": ["alpha", "beta", "gamma", "ghost"],
             "repos": [item(path, profile="alpha"), rejected],
-            "followups": [{**source_item(str(tmp_path / "work")), "profile": "beta"}],
+            "followups": [source_item(str(tmp_path / "work"), profile="beta")],
         }
     )
 
@@ -495,9 +495,9 @@ def test_no_paused_name_is_reported_as_unused_when_the_repos_or_the_follow_ups_c
 
 def test_a_paused_source_still_takes_its_name(tmp_path):
     (tmp_path / "work").mkdir()
-    paused = {**source_item(str(tmp_path / "work")), "profile": "work"}
+    sources = [source_item(str(tmp_path / "work"), profile=profile) for profile in ("work", "home")]
 
-    cfg = config.load({"paused_profiles": ["work"], "followups": [paused, {**paused, "profile": "home"}]})
+    cfg = config.load({"paused_profiles": ["work"], "followups": sources})
 
     assert cfg.followups == []
     assert any("is used twice" in line for line in cfg.followup_lines)
