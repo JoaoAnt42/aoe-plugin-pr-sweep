@@ -113,6 +113,13 @@ type = "string"
 default = ""
 
 [[settings]]
+key = "paused_profiles"
+label = "Paused profiles"
+description = "aoe profiles to pause. A paused profile gets no receive or review session, no stalled-session check and no inbox message, and its follow-up sources don't run. Its repositories are still listed in to-review.json. Remove the profile to resume."
+type = "string_list"
+default = []
+
+[[settings]]
 key = "frequency_minutes"
 label = "Run every (minutes)"
 description = "Minutes between sweeps. Changing it restarts the countdown."

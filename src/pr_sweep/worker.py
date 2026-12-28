@@ -37,6 +37,7 @@ HOST_RPC_TIMEOUT = 10.0
 STARTUP_GRACE = 1.0
 SETTING_KEYS = (
     "repos",
+    "paused_profiles",
     "frequency_minutes",
     "dry_run",
     "inbox_mode",

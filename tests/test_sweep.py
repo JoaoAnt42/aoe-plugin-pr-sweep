@@ -4274,6 +4274,81 @@ def for_worklog(h, project, *, review=False):
     h.repos[-1].review = review
 
 
+@pytest.mark.parametrize("mode", ["overall", "per_profile"])
+def test_a_paused_profile_gets_no_session_stall_check_or_message_and_keeps_its_records_while_others_run(h, mode):
+    h.inbox_mode = mode
+    h.paused_profiles = ["home", "away"]
+    h.config_lines = ["repos[2] acme/missing: missing path"]
+    h.partial_profiles = {"away"}
+    h.add_repo(prs=[asks(1), ready_pr(2)])
+    h.add_repo(
+        "acme/gadgets",
+        account="acct-two",
+        profile="home",
+        prs=[asks(3, "acme/gadgets")],
+        review_prs=[review_node(4, "acme/gadgets")],
+    )
+    h.fake.sessions["home"] = [session(STALL_ID, "pr-gadgets-99", profile="home")]
+    h.fake.statuses[STALL_ID] = "error"
+    kept = {
+        "lines:home": ["https://example.invalid/pull/7: kept home"],
+        "lines:away": ["https://example.invalid/pull/8: kept away"],
+        "ready:home": [pr_url("acme/gadgets", 9)],
+        "stalled:home:s-old": ["stopped"],
+        "stalled:away:s-old": ["stopped"],
+        pr_url("acme/gadgets", 9): ["t9"],
+        f"review:{pr_url('acme/gadgets', 8)}": [OLD_HEAD],
+    }
+    h.write_state(kept)
+
+    assert h.run() == 0, h.out
+
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert h.commands(lambda cmd: cmd[0] == "aoe" and {"home", "away"} & set(cmd)) == []
+    assert h.inbox_deliveries() == 1
+    text = h.inbox() if mode == "overall" else h.inbox("work")
+    assert pr_url(WIDGETS, 1) in text
+    assert pr_url(WIDGETS, 2) in text
+    listed = pr_url("acme/gadgets", 9)
+    assert text.count("gadgets") == text.count(listed) == (1 if mode == "overall" else 0)
+    assert "kept" not in text
+    assert "nothing is ready now" not in text
+    assert "is paused" not in h.out
+    assert {key: h.snapshot().get(key) for key in kept} == kept
+    assert h.snapshot()[READY_KEY] == [pr_url(WIDGETS, 2)]
+
+
+def test_a_ready_pr_told_before_a_pause_stays_on_the_overall_list_sent_during_it(h):
+    h.add_repo(prs=[ready_pr(1)])
+    h.add_repo("acme/gadgets", account="acct-two", profile="home", prs=[ready_pr(2, "acme/gadgets")])
+    h.paused_profiles = ["home"]
+    h.write_state({"ready:home": [pr_url("acme/gadgets", 2)]})
+
+    assert h.run() == 0, h.out
+
+    assert pr_url(WIDGETS, 1) in h.inbox()
+    assert pr_url("acme/gadgets", 2) in h.inbox()
+
+    h.paused_profiles = []
+    assert h.run() == 0, h.out
+    assert h.inbox_deliveries() == 1
+
+
+def test_with_the_overall_inbox_profile_paused_the_messages_wait_and_the_pane_says_so(h):
+    h.inbox_profile = "home"
+    h.paused_profiles = ["home"]
+    h.add_repo(prs=[asks(1), ready_pr(2)])
+    with_inbox(h, "s-co", "home")
+
+    assert h.run() == 0, h.out
+
+    assert titles(h.adds()) == ["pr-widgets-1"]
+    assert h.inbox_deliveries() == 0
+    assert [line for line in h.lines if "home" in line and "paused" in line], h.out
+    assert pr_url(WIDGETS, 1) in h.snapshot()["lines:work"][0]
+    assert READY_KEY not in h.snapshot()
+
+
 def to_review(h):
     path = h.state_dir / "to-review.json"
     assert path.exists(), "to-review.json was not written"
@@ -4321,6 +4396,8 @@ def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_i
         "acme/revs": {
             "repo": "acme/revs",
             "project": "Acme",
+            "auto_review": "on",
+            "paused": False,
             "error": None,
             "mine": [],
             "prs": [
@@ -4331,6 +4408,8 @@ def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_i
         SHOP_NAME: {
             "repo": SHOP_NAME,
             "project": "Retail",
+            "auto_review": "off",
+            "paused": False,
             "error": None,
             "mine": [],
             "prs": [
@@ -4339,6 +4418,32 @@ def test_run_once_lists_each_repo_with_worklog_project_under_it_whether_or_not_i
             ],
         },
     }
+
+
+@pytest.mark.parametrize("state", ["readable", "unreadable"])
+def test_each_worklog_entry_carries_the_auto_review_setting_and_whether_the_repo_is_paused(h, state):
+    h.paused_profiles = ["home"]
+    settings = {"acme/on": (True, True), "acme/asked": (False, True), "acme/off": (False, False)}
+    for name, (review, requested) in settings.items():
+        h.add_repo(name, review_only=True, review_prs=[listable_node(1, name)])
+        for_worklog(h, "Acme", review=review)
+        h.repos[-1].review_requested = requested
+    h.add_repo("acme/held", profile="home", review_prs=[listable_node(1, "acme/held")])
+    for_worklog(h, "Gadgets", review=True)
+    if state == "unreadable":
+        h.write_state("{not json")
+
+    assert h.run() == (state == "unreadable"), h.out
+
+    found = to_review(h)
+    assert {name: (entry.get("auto_review"), entry.get("paused")) for name, entry in found.items()} == {
+        "acme/on": ("on", False),
+        "acme/asked": ("requested", False),
+        "acme/off": ("off", False),
+        "acme/held": ("on", True),
+    }
+    assert listed_urls(found["acme/held"]) == [pr_url("acme/held", 1)]
+    assert found["acme/held"]["error"] is None
 
 
 def test_listing_prs_for_worklog_leaves_review_launches_and_state_as_they_are_today(h):

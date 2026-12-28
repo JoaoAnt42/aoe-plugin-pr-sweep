@@ -453,3 +453,51 @@ def test_a_repo_item_reads_review_requested_and_review_prompt_which_are_off_and_
         (False, ""),
         (False, ""),
     ]
+
+
+@pytest.mark.parametrize(
+    ("settings", "reported"),
+    [({}, False), ({"paused_profiles": []}, False), ({"paused_profiles": "work"}, True)],
+    ids=["not set", "empty", "not a list"],
+)
+def test_paused_profiles_that_is_unset_empty_or_not_a_list_pauses_nothing(settings, reported):
+    cfg = config.load(settings)
+
+    assert cfg.paused_profiles == []
+    assert any("paused_profiles" in line for line in cfg.lines) is reported
+
+
+def test_only_a_paused_name_that_no_repo_or_follow_up_source_uses_is_reported(tmp_path, origins):
+    path = checkout(tmp_path, "code", origins, GITHUB_ORIGIN)
+    (tmp_path / "work").mkdir()
+    rejected = {"repo": "acme/gone", "profile": "gamma"}
+
+    cfg = config.load(
+        {
+            "paused_profiles": ["alpha", "beta", "gamma", "ghost"],
+            "repos": [item(path, profile="alpha"), rejected],
+            "followups": [source_item(str(tmp_path / "work"), profile="beta")],
+        }
+    )
+
+    assert [line for line in cfg.lines if "paused_profiles" in line] == [
+        "paused_profiles: no repo or follow-up source uses ghost"
+    ]
+
+
+@pytest.mark.parametrize("broken", ["repos", "followups"])
+def test_no_paused_name_is_reported_as_unused_when_the_repos_or_the_follow_ups_cannot_be_read(broken):
+    cfg = config.load({"paused_profiles": ["work"], broken: "work"})
+
+    assert f"{broken} is not a list" in [*cfg.lines, *cfg.followup_lines]
+    assert [line for line in cfg.lines if "paused_profiles" in line] == []
+
+
+def test_a_paused_source_still_takes_its_name(tmp_path):
+    (tmp_path / "work").mkdir()
+    sources = [source_item(str(tmp_path / "work"), profile=profile) for profile in ("work", "home")]
+
+    cfg = config.load({"paused_profiles": ["work"], "followups": sources})
+
+    assert cfg.followups == []
+    assert any("is used twice" in line for line in cfg.followup_lines)

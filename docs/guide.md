@@ -25,6 +25,7 @@ Then set it up in `config.toml` (see [Setting it up in `config.toml`](#setting-i
 | Setting | Default | What it does |
 |---|---|---|
 | `repos` | empty | One item per repository, see below. With none, a run reports "no repos configured". |
+| `paused_profiles` | empty | aoe profiles that get no sessions, messages or follow-ups. See [Pausing a profile](#pausing-a-profile). |
 | `frequency_minutes` | 20 | Minutes between runs (1 to 1440). Changing it restarts the countdown. |
 | `dry_run` | on | Computes everything and lists what it would do, but launches nothing and records nothing as sent. |
 | `receive_prompt` | `Handle the feedback, failing checks and conflicts on {url}. Push fixes to the PR branch.`, then `New since the last round:` and `{items}` on their own lines | Sent for my PRs that need action. `{url}`, `{repo}` and `{items}` are replaced. |
@@ -104,6 +105,13 @@ GitHub gives only the date of a commit, not of the push. A commit made before yo
 
 Each run writes the list to `to-review.json` in the [state directory](#state), in a dry run too. A run that is stopped doesn't write it. A repository that can't be read is written with its error, and the others are not affected. A PR is marked as opened when `state.json` says a review session was opened for it. Its `asked` field is `true` when it asks for your review.
 
+Each repository in the file also has two fields from your settings:
+
+- `auto_review`: `on` when `review` is on. Otherwise `requested` when `review_requested` is on. Otherwise `off`.
+- `paused`: `true` when its profile is in [`paused_profiles`](#pausing-a-profile).
+
+A repository item that failed to load has neither.
+
 The same file lists your own PRs whose feedback reached no session, under `mine` for each repository with `worklog_project` set. Each one has a `url`, a `title` and a one-line `reason`:
 
 - `feedback not delivered: <error>`: a git, `aoe add` or `aoe send` step failed. A long error is cut at 200 characters here and in the inbox. The home pane has all of it.
@@ -168,6 +176,26 @@ This gate is open from 9:00 to 18:59 on weekdays:
 gate = "[ $(date +%u) -le 5 ] && [ $(date +%H) -ge 9 ] && [ $(date +%H) -lt 19 ]"
 ```
 
+### Pausing a profile
+
+Add a profile to `paused_profiles` to stop PR Sweep working for it, for example while you're on holiday. Remove it to resume. Its repository and follow-up items stay as they are.
+
+```toml
+paused_profiles = ["work"]
+```
+
+While a profile is paused:
+
+- It gets no receive or review session, and no stalled-session check.
+- It gets no inbox message. With `inbox_mode` set to `overall`, the ready list keeps the pull requests of its last list, and nothing new from it.
+- Its follow-up sources don't run their gate or their source. The Follow-ups pane shows `<name>: paused`.
+- What was recorded for it stays.
+- Its repositories with `worklog_project` set are still listed in [`to-review.json`](#prs-that-wait-for-your-review), with other people's PRs. Your own PRs aren't read, so `mine` stays empty.
+
+With `inbox_mode` set to `overall` and `inbox_profile` paused, no inbox message is sent for any profile. The messages wait, and the home pane says so when there are some.
+
+The home pane also tells you when the value isn't a list, or when a name in it is used by no repository and no follow-up source.
+
 ### Setting it up in `config.toml`
 
 aoe keeps these settings in its global `config.toml` (`~/.config/agent-of-empires/config.toml` on Linux). Editing that file is the way I'd recommend: a prompt can span several lines between `"""` with no escaping, and a script or an agent can add many repositories at once. The plugin reads its settings through the host on every run, so the next run picks up the change with no restart.
@@ -214,7 +242,7 @@ The plugin has a second job. It hands follow-ups that are due to one aoe session
 
 A follow-up is a check you owe, such as an AWS metric after a deploy or a QA click-through. The plugin doesn't know where yours live. You give it one or more sources. A source is a command that prints the follow-ups that are due.
 
-Every `followup_frequency_minutes`, for each source in the order you list them, the job:
+Every `followup_frequency_minutes`, for each source in the order you list them, the job does the steps below. It skips sources on a [paused profile](#pausing-a-profile).
 
 1. Runs the source's `gate`, if it has one.
 2. Runs the source's `source` command in its `path`.
