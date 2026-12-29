@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.13.0...v0.14.0) (2026-12-29)
+
+
+### Features
+
+* list all my open pull requests for Worklog ([#71](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/71)) ([b193d20](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/b193d204b84a1d008b69eeaededed4ce747197d5))
+
 ## [0.13.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.12.2...v0.13.0) (2026-12-28)
 
 
