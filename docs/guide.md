@@ -61,7 +61,7 @@ Text in a prompt other than its placeholders is sent as typed.
 | `review` | off | Open one review session per run for other people's PRs that are due. |
 | `review_requested` | off | Open a review session for PRs that ask for your review, even with `review` off. GitHub and Azure DevOps only. See [Review sessions for PRs that ask for you](#review-sessions-for-prs-that-ask-for-you). |
 | `review_prompt` | empty | Replaces the global `review_prompt` for this repository's review sessions. `{url}` and `{repo}` are replaced. Empty uses the global one. |
-| `worklog_project` | empty | Lists other people's PRs that wait for your review, and your PRs whose feedback reached no session, under this project. Empty means not listed. See [PRs that wait for your review](#prs-that-wait-for-your-review). |
+| `worklog_project` | empty | Lists other people's PRs that wait for your review, and your PRs whose feedback reached no session, under this project. Empty means neither is listed. [Your open PRs](#your-open-prs) are listed either way. See [PRs that wait for your review](#prs-that-wait-for-your-review). |
 | `merge_command` | empty | Command shown in the ready list. `{url}` is replaced with the PR's url. Empty uses `gh pr merge`, `az repos pr update` or `glab mr merge`. |
 | `azure_config_dir` | empty | Sets `AZURE_CONFIG_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
 | `azure_extension_dir` | empty | Sets `AZURE_EXTENSION_DIR` for Azure DevOps repositories. A leading `~` is expanded. |
@@ -121,6 +121,23 @@ The same file lists your own PRs whose feedback reached no session, under `mine`
 - `red CI after <n> rounds`: the CI is past `ci_rounds`. The PR stays listed while that head is red, also after the inbox was told. A red CI that a session got isn't listed.
 
 A PR with nothing new to send isn't listed, unless its red CI is past the limit. When new comments reach the session but the red CI is held back, the reason is the red CI. No text of a comment, review or thread is written. On GitLab, your own merge requests are listed, but the repository also gets the error `listing is not supported on gitlab`, because other people's aren't. When your own PRs can't be read (the listing fails, one PR fails or `state.json` is unreadable), the repository's `error` includes `could not read my pull requests`.
+
+#### Your open PRs
+
+The file also has an `open` field with every PR you have open, whether or not it needs you:
+
+```json
+"open": {"prs": [{"url": "...", "title": "...", "repo": "owner/name", "draft": false}], "errors": []}
+```
+
+- On GitHub, it covers every repository that each `gh_account` in your settings can see, also ones you haven't added to PR Sweep.
+- On Azure DevOps and GitLab, it covers only the repositories in your settings.
+- It includes drafts and the repositories of [paused profiles](#pausing-a-profile).
+- A PR found twice is listed once.
+
+`errors` says where the list is incomplete. It has one line for each account or repository that couldn't be read, or where one of its PRs couldn't be read. The others are still listed. It also has one line for each repository item with `worklog_project` that failed to load. An account with more than 100 open PRs can't be listed, and neither can an Azure DevOps or GitLab repository where you have 100 or more.
+
+Listing them opens no session, sends nothing and changes nothing in `state.json`.
 
 ### Review sessions for PRs that ask for you
 
@@ -190,7 +207,7 @@ While a profile is paused:
 - It gets no inbox message. With `inbox_mode` set to `overall`, the ready list keeps the pull requests of its last list, and nothing new from it.
 - Its follow-up sources don't run their gate or their source. The Follow-ups pane shows `<name>: paused`.
 - What was recorded for it stays.
-- Its repositories with `worklog_project` set are still listed in [`to-review.json`](#prs-that-wait-for-your-review), with other people's PRs. Your own PRs aren't read, so `mine` stays empty.
+- Its repositories with `worklog_project` set are still listed in [`to-review.json`](#prs-that-wait-for-your-review), with other people's PRs. Your own PRs aren't checked for feedback, so `mine` stays empty. They are still in [your open PRs](#your-open-prs).
 
 With `inbox_mode` set to `overall` and `inbox_profile` paused, no inbox message is sent for any profile. The messages wait, and the home pane says so when there are some.
 
@@ -510,7 +527,7 @@ State lives in `$XDG_STATE_HOME/aoe-pr-sweep/`, which is `~/.local/state/aoe-pr-
 - `state.json` has an `undelivered:<url>` key with the ids of the items the inbox was told couldn't be delivered. They aren't recorded as sent. The key is dropped when the PR is no longer open.
 - `state.json` has a `review:<url>` key for each PR a review session was opened for. With `review_requested` on and `review` off, the key is dropped once the PR no longer asks for your review.
 - `status.json` holds the last and next run times and the last run's lines.
-- `to-review.json` holds the [PRs that wait for your review](#prs-that-wait-for-your-review), and under `mine` your PRs whose feedback reached no session. Each run replaces it whole. It is only written when a repository has `worklog_project` set. When none has it any more, an existing file is replaced with an empty list.
+- `to-review.json` holds the [PRs that wait for your review](#prs-that-wait-for-your-review), under `mine` your PRs whose feedback reached no session, and under `open` [all your open PRs](#your-open-prs). Each run replaces it whole. It is only created when a repository has `worklog_project` set. When none has it any more, an existing file is still written, with an empty `repos` list.
 - `state.json` also has a `stalled:<profile>:<session id>` key for each stalled session already sent. Its value is the list of reasons sent. The key is dropped when the session is no longer stalled, or when its profile is no longer configured.
 - `followups.json` records what the follow-up job sent. It maps `<source name>:<id>` to a list of `<when>`, a NUL character, then `<what>`. A sibling key `<source name>:<id>@sent` holds a one-item list with the ISO time of the last delivery, with an offset. A missing or unreadable time counts as unknown. It is a flat map of string lists, written atomically. A file that isn't that shape fails the run and is left alone.
 - `followups-status.json` holds the same for the follow-up job.

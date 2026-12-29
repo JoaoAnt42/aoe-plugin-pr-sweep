@@ -5,13 +5,14 @@ from urllib.parse import quote
 
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
-from pr_sweep.models import Note, Pr, Review, Thread
+from pr_sweep.models import Note, OpenPr, Pr, Review, Thread
 from pr_sweep.proc import run
 from pr_sweep.providers import (
     SHAPE_ERRORS,
     collect,
     is_bot,
     moment,
+    one_line,
     parse_json,
     reason,
     stale_skip,
@@ -216,6 +217,21 @@ def read_gitlab_pr(repo: Repo, cfg: Config, user: str, node: Any) -> Pr | None:
         read_mergeable(single, status),
         head_repo=head_repo,
     )
+
+
+def read_open(repo: Repo, node: Any) -> OpenPr:
+    return OpenPr(
+        typed(node, str, "web_url"),
+        one_line(typed(node, str, "title")),
+        repo.name,
+        typed(node, bool, "draft"),
+    )
+
+
+def list_open(repo: Repo, user: str) -> tuple[list[OpenPr], list[str]]:
+    listed = read_gitlab(repo, f"author_username={quote(user, safe='')}")
+    found, failures, _ = collect(listed, mr_url, lambda node, _: read_open(repo, node))
+    return found, failures
 
 
 def list_mine(repo: Repo, cfg: Config, user: str) -> tuple[list[Pr], list[str], list[str]]:

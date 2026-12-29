@@ -4,7 +4,7 @@ from typing import Any, NamedTuple
 
 from pr_sweep.config import Config, Repo
 from pr_sweep.errors import Failed
-from pr_sweep.models import Note, Pr, Review, Thread, Waiting
+from pr_sweep.models import Note, OpenPr, Pr, Review, Thread, Waiting
 from pr_sweep.proc import run
 from pr_sweep.providers import (
     SHAPE_ERRORS,
@@ -37,6 +37,15 @@ query($q: String!) {
         }
       }
     }
+  }
+}
+"""
+
+OPEN_QUERY = """
+query($q: String!) {
+  search(query: $q, type: ISSUE, first: 100) {
+    pageInfo { hasNextPage }
+    nodes { ... on PullRequest { url title isDraft repository { nameWithOwner } } }
   }
 }
 """
@@ -365,8 +374,7 @@ def graphql(cfg: Config, token: str, query: str, **variables: str | list[str]) -
         raise Failed(unexpected(error)) from None
 
 
-def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str) -> list[Any]:
-    search = f"repo:{repo.name} is:pr is:open {qualifier}{repo.gh_account}"
+def read_search(cfg: Config, token: str, query: str, search: str) -> list[Any]:
     data = graphql(cfg, token, query, q=search)
     try:
         found = data["search"]
@@ -375,6 +383,25 @@ def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str
         return typed(found, list, "nodes")
     except SHAPE_ERRORS as error:
         raise Failed(unexpected(error)) from None
+
+
+def search_nodes(repo: Repo, cfg: Config, query: str, qualifier: str, token: str) -> list[Any]:
+    return read_search(cfg, token, query, f"repo:{repo.name} is:pr is:open {qualifier}{repo.gh_account}")
+
+
+def read_open(node: Any) -> OpenPr:
+    return OpenPr(
+        typed(node, str, "url"),
+        one_line(typed(node, str, "title")),
+        typed(node, str, "repository", "nameWithOwner"),
+        typed(node, bool, "isDraft"),
+    )
+
+
+def list_open(account: str, cfg: Config, token: str) -> tuple[list[OpenPr], list[str]]:
+    nodes = read_search(cfg, token, OPEN_QUERY, f"is:pr is:open author:{account}")
+    found, failures, _ = collect(nodes, github_url, lambda node, _: read_open(node))
+    return found, failures
 
 
 def list_mine(repo: Repo, cfg: Config, token: str) -> tuple[list[Pr], list[str], list[str]]:
