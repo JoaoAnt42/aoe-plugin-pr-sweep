@@ -171,7 +171,7 @@ GitLab support is experimental. The sweep of your own merge requests was checked
 - GitLab 15.6 or newer is needed, because the plugin reads `detailed_merge_status`.
 - A pipeline counts when it ran on the head of the merge request. A merged-results or merge-train pipeline counts too, when its merge commit has that head as a parent.
 - The ready list names `glab mr merge <iid> -R https://<host>/<path>`. A `merge_command` still wins.
-- A merge request from a fork gets the usual lines. If it needs a session, that fails alone with `no remote of the checkout names <fork>`.
+- A merge request from a fork needs a remote in the checkout that names the fork, on the same GitLab host: `git remote add fork git@<host>:<you>/<repo>.git`. Without one, a merge request that needs a session fails alone with `no remote of the checkout names <fork>`.
 
 ### `gh_path`
 

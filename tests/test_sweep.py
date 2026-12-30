@@ -3933,6 +3933,36 @@ def test_a_gitlab_mr_with_an_unresolved_discussion_opens_a_receive_session(h):
     assert h.route_lines(glab_url(WIDGETS, 8)) == []
 
 
+def test_a_gitlab_fork_mr_gets_a_session_built_from_the_remote_naming_its_head_repo(h):
+    url = glab_url("team/app", 4, SELF_MANAGED)
+    node = glab_mr(4, "team/app", SELF_MANAGED, fork=FORK_PATH, discussions=[glab_discussion("t4", "rev-a")])
+    path = h.add_gitlab("team/app", SELF_MANAGED, prs=[node])
+    h.fake.extra_remotes[str(path)] = {
+        "mirror": f"git@github.com:{FORK_PATH}.git",
+        "elsewhere": f"git@{GITLAB_HOST}:{FORK_PATH}.git",
+        "fork": f"git@{SELF_MANAGED}:{FORK_PATH}.git",
+    }
+    assert h.run() == 0, h.out
+    (fetch,) = h.git_commands("fetch")
+    assert fetch[4:][-2:] == ["fork", "feat/pr-4"]
+    (add,) = h.git_commands("worktree", "add")
+    assert add[-1] == "fork/feat/pr-4"
+    assert placed(h.adds()) == [(wt(path, "feat/pr-4"), "pr-app-4", "work")]
+    assert h.snapshot()[url] == ["t4"]
+
+
+@pytest.mark.parametrize("host", ["github.com", "gitlab.com"])
+def test_a_gitlab_fork_mr_is_never_fetched_from_a_remote_on_another_host(h, host):
+    url = glab_url("team/app", 4, SELF_MANAGED)
+    node = glab_mr(4, "team/app", SELF_MANAGED, fork=FORK_PATH, discussions=[glab_discussion("t4", "rev-a")])
+    path = h.add_gitlab("team/app", SELF_MANAGED, prs=[node])
+    h.fake.extra_remotes[str(path)] = {"fork": f"git@{host}:{FORK_PATH}.git"}
+    assert h.run() == 1, h.out
+    assert h.failure_lines(url) == [f"{url} no remote of the checkout names {FORK_PATH}"]
+    assert h.git_commands("fetch") == []
+    assert h.adds() == []
+
+
 def test_a_gitlab_ready_list_names_the_glab_merge_step_and_a_repo_merge_command_wins(h):
     resolved = glab_discussion("r1", "rev-a", resolved=True)
     h.add_gitlab(
