@@ -132,11 +132,12 @@ def _remote_naming(repo: Repo, head_repo: str) -> str:
     result = _git(repo, "remote", "-v")
     if result.returncode:
         raise Failed(f"git remote failed: {reason(result)}")
+    hosted = {"host": "gitlab", "gitlab_host": repo.gitlab_host} if repo.gitlab_host else {"host": "github"}
     for line in result.stdout.splitlines():
         name, _, rest = line.partition("\t")
         url, _, tail = rest.partition(" ")
-        parsed = parse_remote(url) if tail.startswith("(fetch)") else None
-        if parsed and parsed[1]["host"] == "github" and parsed[0].lower() == head_repo.lower():
+        parsed = parse_remote(url, [repo.gitlab_host]) if tail.startswith("(fetch)") else None
+        if parsed and parsed[1] == hosted and parsed[0].lower() == head_repo.lower():
             return name
     raise Failed(f"no remote of the checkout names {head_repo}")
 
