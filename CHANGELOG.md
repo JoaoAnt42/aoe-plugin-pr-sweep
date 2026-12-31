@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.14.1](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.14.0...v0.14.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* open sessions for GitLab merge requests from a fork ([#74](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/issues/74)) ([a18139f](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/commit/a18139f8e48d6a98b53beae656ae09fab356eb13))
+
 ## [0.14.0](https://github.com/JoaoAnt42/aoe-plugin-pr-sweep/compare/v0.13.0...v0.14.0) (2026-12-29)
 
 
